@@ -4,6 +4,7 @@ export * from "./rag.js";
 export * from "./handoff.js";
 export * from "./public-events.js";
 export * from "./coordinator.js";
+export * from "./typed-step.js";
 export * from "./loop-strategy.js";
 export * from "./delegation.js";
 export * from "./session-manager.js";
