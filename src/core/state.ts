@@ -62,6 +62,46 @@ export function migrateRunState(input: unknown): RunState {
   if (!Array.isArray(state.enrichments)) {
     throw new ResumeStateError("RunState.enrichments must be an array");
   }
+  if (state.managedMemoryRetrievals === undefined) {
+    state.managedMemoryRetrievals = [];
+  }
+  if (!Array.isArray(state.managedMemoryRetrievals)) {
+    throw new ResumeStateError("RunState.managedMemoryRetrievals must be an array");
+  }
+  const forbiddenManagedValueKeys = new Set(["value", "values", "content", "text", "resolved"]);
+  for (const [index, record] of state.managedMemoryRetrievals.entries()) {
+    if (!isRecord(record)) {
+      throw new ResumeStateError(
+        `RunState.managedMemoryRetrievals[${index}] must be an object`,
+      );
+    }
+    for (const key of Object.keys(record)) {
+      if (forbiddenManagedValueKeys.has(key)) {
+        throw new ResumeStateError(
+          `RunState.managedMemoryRetrievals[${index}].${key} is not allowed in durable retrieval references`,
+        );
+      }
+    }
+    if (!Array.isArray(record.references)) {
+      throw new ResumeStateError(
+        `RunState.managedMemoryRetrievals[${index}].references must be an array`,
+      );
+    }
+    for (const [refIndex, reference] of record.references.entries()) {
+      if (!isRecord(reference)) {
+        throw new ResumeStateError(
+          `RunState.managedMemoryRetrievals[${index}].references[${refIndex}] must be an object`,
+        );
+      }
+      for (const key of Object.keys(reference)) {
+        if (forbiddenManagedValueKeys.has(key)) {
+          throw new ResumeStateError(
+            `RunState.managedMemoryRetrievals[${index}].references[${refIndex}].${key} is not allowed in durable references`,
+          );
+        }
+      }
+    }
+  }
 
   return state as unknown as RunState;
 }

@@ -9,6 +9,11 @@ import type {
   JsonValue,
   KnowledgeQuery,
   KnowledgeSnippet,
+  ManagedMemoryPolicy,
+  ManagedMemoryRecallQuery,
+  ManagedMemoryResolution,
+  ManagedMemoryResolveQuery,
+  ManagedMemoryRetrievalResult,
   MemoryEntry,
   MemoryPolicy,
   MemoryQuery,
@@ -166,6 +171,8 @@ export interface AgentDefinition {
   context?: ContextPolicy;
   retrieval?: RetrievalConfig;
   memory?: MemoryPolicy;
+  /** Explicit managed memory policy. Requires a ManagedMemoryPort on the runtime/run. */
+  managedMemory?: ManagedMemoryPolicy;
   outputSchema?: JsonSchema;
   outputRetries?: number;
   retry?: RetryConfig;
@@ -309,6 +316,17 @@ export interface MemoryPort {
   readonly id: string;
   read(query: MemoryQuery): Promise<readonly MemoryEntry[]>;
   write(entry: Omit<MemoryEntry, "id" | "createdAtMs">): Promise<MemoryEntry>;
+}
+
+/**
+ * Managed Memory retrieval/resolution port. Retrieval journals only opaque
+ * references; resolution is called freshly at each uncommitted model call.
+ */
+export interface ManagedMemoryPort {
+  readonly id: string;
+  readonly available?: boolean;
+  retrieve(query: ManagedMemoryRecallQuery): Promise<ManagedMemoryRetrievalResult>;
+  resolve(query: ManagedMemoryResolveQuery): Promise<ManagedMemoryResolution>;
 }
 
 export interface KnowledgePort {

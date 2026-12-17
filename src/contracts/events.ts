@@ -235,6 +235,36 @@ type RunEventBase =
       required: boolean;
     }
   | {
+      type: "context.managed_memory_retrieved";
+      runId: string;
+      turn: number;
+      messageId: string;
+      retrievalId: string;
+      referenceCount: number;
+      truncated?: boolean;
+      required: boolean;
+    }
+  | {
+      type: "context.managed_memory_resolved";
+      runId: string;
+      turn: number;
+      messageId: string;
+      retrievalId: string;
+      resolvedCount: number;
+      droppedCount: number;
+      estimatedTokens: number;
+      required: boolean;
+    }
+  | {
+      type: "context.managed_memory_failed";
+      runId: string;
+      turn: number;
+      messageId: string;
+      phase: "retrieve" | "resolve";
+      reason: string;
+      required: boolean;
+    }
+  | {
       type: "context.retrieval";
       runId: string;
       turn: number;

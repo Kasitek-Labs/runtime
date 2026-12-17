@@ -8,6 +8,7 @@ import type {
   ExecutionStrategy,
   FollowUpResult,
   KnowledgePort,
+  ManagedMemoryPort,
   MemoryPort,
   ModelProviderPort,
   RunEvent,
@@ -28,6 +29,7 @@ export interface AgentRuntimeConfig {
   executionAdapter?: ExecutionAdapter;
   defaultIdentity?: RunIdentity;
   memory?: MemoryPort;
+  managedMemory?: ManagedMemoryPort;
   knowledge?: KnowledgePort;
   telemetry?: TelemetrySink;
   strategy?: ExecutionStrategy;
@@ -42,6 +44,7 @@ export interface RunOptions {
   model?: ModelProviderPort;
   executionAdapter?: ExecutionAdapter;
   memory?: MemoryPort;
+  managedMemory?: ManagedMemoryPort;
   knowledge?: KnowledgePort;
   telemetry?: TelemetrySink;
   strategy?: ExecutionStrategy;
@@ -135,6 +138,7 @@ export class AgentRuntime {
   private readonly defaultExecutionAdapter: ExecutionAdapter;
   private readonly defaultIdentity: RunIdentity;
   private readonly defaultMemory?: MemoryPort;
+  private readonly defaultManagedMemory?: ManagedMemoryPort;
   private readonly defaultKnowledge?: KnowledgePort;
   private readonly defaultTelemetry?: TelemetrySink;
   private readonly defaultStrategy?: ExecutionStrategy;
@@ -148,6 +152,7 @@ export class AgentRuntime {
     this.defaultExecutionAdapter = config.executionAdapter ?? new LocalExecutionAdapter();
     this.defaultIdentity = config.defaultIdentity ?? DEFAULT_IDENTITY;
     this.defaultMemory = config.memory;
+    this.defaultManagedMemory = config.managedMemory;
     this.defaultKnowledge = config.knowledge;
     this.defaultTelemetry = config.telemetry;
     this.defaultStrategy = config.strategy;
@@ -165,6 +170,7 @@ export class AgentRuntime {
       model: options.model ?? this.defaultModel,
       executionAdapter: options.executionAdapter ?? this.defaultExecutionAdapter,
       memory: options.memory ?? this.defaultMemory,
+      managedMemory: options.managedMemory ?? this.defaultManagedMemory,
       knowledge: options.knowledge ?? this.defaultKnowledge,
       telemetry: options.telemetry ?? this.defaultTelemetry,
       strategy: options.strategy ?? this.defaultStrategy,
@@ -222,6 +228,7 @@ export class AgentRuntime {
       model: options.model ?? this.defaultModel,
       executionAdapter: options.executionAdapter ?? this.defaultExecutionAdapter,
       memory: options.memory ?? this.defaultMemory,
+      managedMemory: options.managedMemory ?? this.defaultManagedMemory,
       knowledge: options.knowledge ?? this.defaultKnowledge,
       telemetry: options.telemetry ?? this.defaultTelemetry,
       strategy: options.strategy ?? this.defaultStrategy,

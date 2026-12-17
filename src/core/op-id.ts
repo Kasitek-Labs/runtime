@@ -39,3 +39,12 @@ export function buildRetrievalOpId(
 export function buildOutputOpId(runId: string, turn: number, attempt: number): string {
   return `${runId}:t${turn}:output:${attempt}`;
 }
+
+export function buildManagedMemoryRetrievalOpId(
+  runId: string,
+  messageId: string,
+  queryHash: string,
+  turn?: number,
+): string {
+  return `${runId}:managed-memory:${messageId}${turn !== undefined ? `:t${turn}` : ""}:${queryHash}`;
+}

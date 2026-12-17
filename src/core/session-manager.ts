@@ -17,6 +17,7 @@ import {
   type HandoffResult,
   type JsonObject,
   type KnowledgePort,
+  type ManagedMemoryPort,
   type MemoryPort,
   type ModelProviderPort,
   type RunEvent,
@@ -146,6 +147,7 @@ export interface LocalAgentSessionPortOptions {
   identity: RunIdentity;
   agents?: Record<string, AgentDefinition>;
   memory?: MemoryPort;
+  managedMemory?: ManagedMemoryPort;
   knowledge?: KnowledgePort;
   telemetry?: TelemetrySink;
   policy?: AgentSessionPolicy;
@@ -257,6 +259,7 @@ class LocalAgentSession implements AgentSessionHandle {
       model: this.port.model,
       executionAdapter: this.port.executionAdapter,
       ...(this.port.memory ? { memory: this.port.memory } : {}),
+      ...(this.port.managedMemory ? { managedMemory: this.port.managedMemory } : {}),
       ...(this.port.knowledge ? { knowledge: this.port.knowledge } : {}),
       ...(this.port.telemetry ? { telemetry: this.port.telemetry } : {}),
       ...(this.port.deps !== undefined ? { deps: this.port.deps } : {}),
@@ -637,6 +640,7 @@ class LocalAgentSession implements AgentSessionHandle {
       model: this.port.model,
       executionAdapter: this.port.executionAdapter,
       ...(this.port.memory ? { memory: this.port.memory } : {}),
+      ...(this.port.managedMemory ? { managedMemory: this.port.managedMemory } : {}),
       ...(this.port.knowledge ? { knowledge: this.port.knowledge } : {}),
       ...(this.port.telemetry ? { telemetry: this.port.telemetry } : {}),
       ...(this.port.deps !== undefined ? { deps: this.port.deps } : {}),
@@ -771,6 +775,7 @@ export class LocalAgentSessionPort implements AgentSessionPort {
   get model(): ModelProviderPort { return this.opts.model; }
   get executionAdapter(): ExecutionAdapter { return this.opts.executionAdapter; }
   get memory(): MemoryPort | undefined { return this.opts.memory; }
+  get managedMemory(): ManagedMemoryPort | undefined { return this.opts.managedMemory; }
   get knowledge(): KnowledgePort | undefined { return this.opts.knowledge; }
   get telemetry(): TelemetrySink | undefined { return this.opts.telemetry; }
   get deps(): unknown { return this.opts.deps; }

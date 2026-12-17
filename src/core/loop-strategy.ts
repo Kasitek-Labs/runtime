@@ -1,11 +1,15 @@
 import {
   ContextWindowExceededError,
   HandoffSignal,
+  ManagedMemoryUnavailableError,
   OutputValidationError,
+  ReplayCrashError,
   RetryableOperationError,
   isTerminalStatus,
   type ExecutionStrategy,
   type LimitReason,
+  type ManagedMemoryRetrievalRecord,
+  type ManagedMemoryRetrievalResult,
   type ModelFallback,
   type ModelRequest,
   type ModelResponse,
@@ -31,7 +35,14 @@ import {
 } from "../policy/index.js";
 import { parseDsmlToolCalls } from "../contracts/dsml.js";
 import { runActionBatch } from "./action-executor.js";
-import { buildModelOpId, buildRetrievalOpId } from "./op-id.js";
+import { buildManagedMemoryRetrievalOpId, buildModelOpId, buildRetrievalOpId } from "./op-id.js";
+import {
+  filterManagedMemoryResolution,
+  formatManagedMemoryBlock,
+  injectManagedMemoryMessage,
+  resolveManagedMemoryPolicy,
+  sanitizeManagedMemoryRetrievalResult,
+} from "./managed-memory.js";
 import {
   SteerInterruptSignal,
   createStepSignal,
@@ -437,11 +448,14 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
   let enrichment = latestUser?.id
     ? state.enrichments?.find((entry) => entry.forMessageId === latestUser.id)
     : undefined;
+  const managedPolicy = resolveManagedMemoryPolicy(agent);
+  const managedConfigured = agent.managedMemory !== undefined;
+  const legacyMemory = managedConfigured ? undefined : session.memory;
 
   const retrievalMode = agent.retrieval?.mode ?? (session.knowledge ? "tool" : "once-per-input");
   if (
     latestUser &&
-    (session.memory || session.knowledge) &&
+    (legacyMemory || session.knowledge) &&
     retrievalMode !== "tool" &&
     (retrievalMode === "every-turn" || !enrichment)
   ) {
@@ -468,7 +482,7 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
             identity,
             queryText: latestUser.content,
             forMessageId: messageId,
-            ...(session.memory ? { memory: session.memory } : {}),
+            ...(legacyMemory ? { memory: legacyMemory } : {}),
             ...(session.knowledge ? { knowledge: session.knowledge } : {}),
             ...(agent.retrieval ? { retrieval: agent.retrieval } : {}),
           }),
@@ -509,6 +523,118 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     }
   }
 
+  let managedMessageId: string | undefined;
+  let managedRecord: ManagedMemoryRetrievalRecord | undefined;
+  if (managedPolicy.enabled && latestUser) {
+    managedMessageId = latestUser.id ?? session.newId("user");
+    const messageId = managedMessageId;
+    const existing = state.managedMemoryRetrievals?.find(
+      (entry) => entry.forMessageId === messageId,
+    );
+    const shouldRetrieve = managedPolicy.mode === "every-turn" || !existing;
+    if (!shouldRetrieve) {
+      managedRecord = existing;
+    } else if (!session.managedMemory || session.managedMemory.available === false) {
+      const required = managedPolicy.required;
+      session.emit({
+        type: "context.managed_memory_failed",
+        runId,
+        turn: state.turn,
+        messageId,
+        phase: "retrieve",
+        reason: "store_unavailable",
+        required,
+      });
+      if (required) {
+        throw new ManagedMemoryUnavailableError(
+          "Required managed memory store is unavailable",
+        );
+      }
+    } else {
+      const opId = buildManagedMemoryRetrievalOpId(
+        runId,
+        messageId,
+        hashString(latestUser.content),
+        managedPolicy.mode === "every-turn" ? state.turn : undefined,
+      );
+      try {
+        const retrievalResult = await executionAdapter.executeStep<ManagedMemoryRetrievalResult>(
+          {
+            opId,
+            runId,
+            turn: state.turn,
+            kind: "retrieval",
+            stateSnapshot: structuredClone(state),
+          },
+          async () => {
+            const raw = await session.managedMemory!.retrieve({
+              runId,
+              ...(state.threadId !== undefined ? { threadId: state.threadId } : {}),
+              turn: state.turn,
+              identity,
+              queryText: latestUser.content,
+              forMessageId: messageId,
+              limit: managedPolicy.limit,
+              maxTokens: managedPolicy.maxTokens,
+            });
+            return sanitizeManagedMemoryRetrievalResult(raw, {
+              forMessageId: messageId,
+              maxTokens: managedPolicy.maxTokens,
+              limit: managedPolicy.limit,
+            });
+          },
+        );
+        const safeResult = sanitizeManagedMemoryRetrievalResult(retrievalResult, {
+          forMessageId: messageId,
+          maxTokens: managedPolicy.maxTokens,
+          limit: managedPolicy.limit,
+        });
+        const record: ManagedMemoryRetrievalRecord = {
+          ...safeResult,
+          createdAtMs: Date.now(),
+        };
+        state.managedMemoryRetrievals = [
+          ...(state.managedMemoryRetrievals ?? []).filter(
+            (entry) => entry.forMessageId !== messageId,
+          ),
+          record,
+        ].slice(-20);
+        managedRecord = record;
+        session.emit({
+          type: "context.managed_memory_retrieved",
+          runId,
+          turn: state.turn,
+          messageId,
+          retrievalId: record.id,
+          referenceCount: record.references.length,
+          ...(record.truncated ? { truncated: true } : {}),
+          required: managedPolicy.required,
+        });
+      } catch (err) {
+        if (err instanceof ReplayCrashError) throw err;
+        const required = managedPolicy.required;
+        session.emit({
+          type: "context.managed_memory_failed",
+          runId,
+          turn: state.turn,
+          messageId,
+          phase: "retrieve",
+          reason: "retrieve_failed",
+          required,
+        });
+        if (required) {
+          throw err instanceof ManagedMemoryUnavailableError
+            ? err
+            : new ManagedMemoryUnavailableError(
+                "Required managed memory retrieval failed",
+                err,
+              );
+        }
+        managedRecord = undefined;
+      }
+    }
+  }
+
   const ctxSpan = startTelemetrySpan(session, "context.build", { runId, turn: state.turn });
   const compactionSpan = startTelemetrySpan(session, "context.compaction", {
     runId,
@@ -536,9 +662,14 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
       }
     : undefined;
   const tuningTokens = tuningMessage ? Math.ceil(tuningMessage.content.length / 4) : 0;
+  const managedRequestRecord =
+    managedPolicy.enabled && managedRecord && managedRecord.references.length > 0
+      ? managedRecord
+      : undefined;
+  const managedTokenReserve = managedRequestRecord ? managedPolicy.maxTokens : 0;
   const requestMessages = tuningMessage ? [tuningMessage, ...assembled.messages] : assembled.messages;
   ctxSpan.end({
-    estimatedInputTokens: assembled.estimatedInputTokens + tuningTokens,
+    estimatedInputTokens: assembled.estimatedInputTokens + tuningTokens + managedTokenReserve,
     compacted: assembled.compactionStats.compacted,
     ...(assembled.compactionStats.usageRatio !== undefined
       ? { usageRatio: assembled.compactionStats.usageRatio }
@@ -559,7 +690,7 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     limits,
     nextTurn: state.turn,
     elapsedMs: Date.now() - session.startedAtMs,
-    estimatedNextInputTokens: assembled.estimatedInputTokens + tuningTokens,
+    estimatedNextInputTokens: assembled.estimatedInputTokens + tuningTokens + managedTokenReserve,
     pricingKnown: session.pricingKnown,
   });
   if (preCallBudget.exhausted.length > 0) {
@@ -625,7 +756,7 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
         ? { windowSource: assembled.compactionStats.windowSource }
         : {}),
       usableTokens: assembled.compactionStats.usableTokens ?? 0,
-      estimatedInputTokens: assembled.estimatedInputTokens + tuningTokens,
+      estimatedInputTokens: assembled.estimatedInputTokens + tuningTokens + managedTokenReserve,
       usageRatio: assembled.compactionStats.usageRatio ?? 0,
       trigger: assembled.compactionStats.trigger,
     });
@@ -703,6 +834,87 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
       })
     : request;
 
+  const resolveManagedRequest = async (): Promise<ModelRequest> => {
+    if (!managedRequestRecord) return finalRequest;
+    const messageId = managedRequestRecord.forMessageId;
+    const required = managedPolicy.required;
+    if (!session.managedMemory || session.managedMemory.available === false) {
+      session.emit({
+        type: "context.managed_memory_failed",
+        runId,
+        turn: state.turn,
+        messageId,
+        phase: "resolve",
+        reason: "store_unavailable",
+        required,
+      });
+      if (required) {
+        throw new ManagedMemoryUnavailableError(
+          "Required managed memory store is unavailable",
+        );
+      }
+      return finalRequest;
+    }
+    try {
+      const resolution = await session.managedMemory.resolve({
+        runId,
+        ...(state.threadId !== undefined ? { threadId: state.threadId } : {}),
+        turn: state.turn,
+        identity,
+        forMessageId: managedRequestRecord.forMessageId,
+        references: structuredClone([...managedRequestRecord.references]),
+        maxTokens: managedPolicy.maxTokens,
+      });
+      const filtered = filterManagedMemoryResolution(
+        managedRequestRecord.references,
+        resolution,
+      );
+      const block = formatManagedMemoryBlock(filtered.entries, managedPolicy.maxTokens);
+      const resolvedCount = block?.includedCount ?? 0;
+      const estimatedTokens = block?.estimatedTokens ?? 0;
+      session.emit({
+        type: "context.managed_memory_resolved",
+        runId,
+        turn: state.turn,
+        messageId,
+        retrievalId: managedRequestRecord.id,
+        resolvedCount,
+        droppedCount: Math.max(0, managedRequestRecord.references.length - resolvedCount),
+        estimatedTokens,
+        required,
+      });
+      if (!block || !block.content) return finalRequest;
+      return {
+        ...finalRequest,
+        messages: injectManagedMemoryMessage(
+          finalRequest.messages,
+          managedRequestRecord.forMessageId,
+          block.content,
+        ),
+      };
+    } catch (err) {
+      if (err instanceof ReplayCrashError) throw err;
+      session.emit({
+        type: "context.managed_memory_failed",
+        runId,
+        turn: state.turn,
+        messageId,
+        phase: "resolve",
+        reason: "resolve_failed",
+        required,
+      });
+      if (required) {
+        throw err instanceof ManagedMemoryUnavailableError
+          ? err
+          : new ManagedMemoryUnavailableError(
+              "Required managed memory resolution failed",
+              err,
+            );
+      }
+      return finalRequest;
+    }
+  };
+
   let response: ModelResponse;
   try {
     const steerRace = new Promise<never>((_, reject) => {
@@ -728,8 +940,9 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
           kind: "model",
           stateSnapshot: structuredClone(state),
         },
-        () =>
-          generateWithRetry(session, finalRequest, {
+        async () => {
+          const requestForModel = await resolveManagedRequest();
+          return generateWithRetry(session, requestForModel, {
             signal: stepSignal,
             onDelta: (delta) => {
               scrubber.push(delta.delta);
@@ -756,7 +969,8 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
                 delta: session.redactor.redactString(delta.delta),
               });
             },
-          }),
+          });
+        },
       ),
       steerRace,
     ]);

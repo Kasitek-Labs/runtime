@@ -121,6 +121,12 @@ export class ModelRetryExhaustedError extends RuntimeError {
   }
 }
 
+export class ManagedMemoryUnavailableError extends RuntimeError {
+  constructor(message = "Managed memory is unavailable", cause?: unknown) {
+    super("MANAGED_MEMORY_UNAVAILABLE", message, { retryable: false, cause });
+  }
+}
+
 export class ResumeStateError extends RuntimeError {
   constructor(message: string, details?: Record<string, unknown>) {
     super("RESUME_STATE_INVALID", message, { retryable: false, details });
@@ -153,6 +159,7 @@ export const ERROR_CODE_REGISTRY = {
   HANDOFF_REQUESTED: { retryable: false, description: "Agent requested a handoff to another agent", since: "0.1.0" },
   INVALID_STATE_TRANSITION: { retryable: false, description: "Illegal run-state transition attempted", since: "0.1.0" },
   MAILBOX_FULL: { retryable: false, description: "Agent session mailbox is full", since: "0.1.0" },
+  MANAGED_MEMORY_UNAVAILABLE: { retryable: false, description: "Required managed memory retrieval or resolution failed", since: "0.1.0" },
   MODEL_RETRY_EXHAUSTED: { retryable: true, description: "Model retries exhausted", since: "0.1.0" },
   OUTPUT_VALIDATION_FAILED: { retryable: false, description: "Model output failed schema validation", since: "0.1.0" },
   POLICY_VIOLATION: { retryable: false, description: "Operation denied by policy", since: "0.1.0" },
