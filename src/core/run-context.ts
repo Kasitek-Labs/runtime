@@ -16,6 +16,7 @@ import {
   type PauseReason,
   type RunFinishReason,
   type KnowledgePort,
+  type ManagedMemoryPort,
   type MemoryPort,
   type Message,
   type ModelProviderPort,
@@ -65,6 +66,7 @@ export interface RunSession {
   readonly model: ModelProviderPort;
   readonly executionAdapter: ExecutionAdapter;
   readonly memory?: MemoryPort;
+  readonly managedMemory?: ManagedMemoryPort;
   readonly knowledge?: KnowledgePort;
   readonly telemetry?: TelemetrySink;
   readonly redactor: SecretRedactor;
@@ -220,6 +222,7 @@ export function createRunSession(params: {
   model: ModelProviderPort;
   executionAdapter: ExecutionAdapter;
   memory?: MemoryPort;
+  managedMemory?: ManagedMemoryPort;
   knowledge?: KnowledgePort;
   telemetry?: TelemetrySink;
   toolMap?: ReadonlyMap<string, ToolDefinition>;
@@ -273,6 +276,7 @@ export function createRunSession(params: {
     model: params.model,
     executionAdapter: params.executionAdapter,
     memory: params.memory,
+    managedMemory: params.managedMemory,
     knowledge: params.knowledge,
     telemetry: params.telemetry,
     redactor,
@@ -726,8 +730,11 @@ export async function settleCompleted(
   if (citations.length > 0) session.state.citations = citations;
   await setRunStatus(session, "Completed");
 
-  const writePolicy = session.agent.memory?.writePolicy ?? "final-output";
-  if (session.memory && writePolicy === "final-output") {
+  const managedConfigured = session.agent.managedMemory !== undefined;
+  const writePolicy = managedConfigured
+    ? "none"
+    : (session.agent.memory?.writePolicy ?? "final-output");
+  if (!managedConfigured && session.memory && writePolicy === "final-output") {
     await session.memory.write({
       runId: session.runId,
       ...(session.state.threadId !== undefined ? { threadId: session.state.threadId } : {}),

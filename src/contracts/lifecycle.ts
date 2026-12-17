@@ -5,6 +5,7 @@ import type {
   ContextEnrichment,
   JsonObject,
   LimitReason,
+  ManagedMemoryRetrievalRecord,
   Message,
   RunCounters,
   RunFinishReason,
@@ -142,6 +143,8 @@ export interface RunState {
   error?: RunStateErrorRecord;
   compaction?: CompactionRecord;
   enrichments?: ContextEnrichment[];
+  /** Journal-safe managed memory references; never contains resolved values. */
+  managedMemoryRetrievals?: ManagedMemoryRetrievalRecord[];
   citations?: Citation[];
   createdAtMs: number;
   updatedAtMs?: number;

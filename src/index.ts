@@ -148,3 +148,8 @@ export {
   type McpToolAdapterOptions,
   type McpToolDescriptor,
 } from "./adapters/tool/mcp.js";
+
+export {
+  formatManagedMemoryBlock,
+  resolveManagedMemoryPolicy,
+} from "./core/index.js";

@@ -11,6 +11,7 @@ import {
   type ExecutionAdapter,
   type ExecutionStrategy,
   type KnowledgePort,
+  type ManagedMemoryPort,
   type MemoryPort,
   type ModelProviderPort,
   type RunEvent,
@@ -51,6 +52,7 @@ export interface ExecuteRunParams {
   model: ModelProviderPort;
   executionAdapter: ExecutionAdapter;
   memory?: MemoryPort;
+  managedMemory?: ManagedMemoryPort;
   knowledge?: KnowledgePort;
   telemetry?: TelemetrySink;
   strategy?: ExecutionStrategy;
@@ -141,6 +143,7 @@ function createParentDelegationPort(
             model: params.model,
             executionAdapter: params.executionAdapter,
             memory: params.memory,
+            managedMemory: params.managedMemory,
             knowledge: params.knowledge,
             telemetry: params.telemetry,
             strategy: params.strategy,
@@ -245,6 +248,7 @@ export function startAgentRun(params: ExecuteRunParams): RunHandle {
     model: params.model,
     executionAdapter: params.executionAdapter,
     memory: params.memory,
+    managedMemory: params.managedMemory,
     knowledge: params.knowledge,
     telemetry: params.telemetry,
     signal: params.signal,

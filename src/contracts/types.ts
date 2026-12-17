@@ -169,6 +169,84 @@ export interface MemoryPolicy {
   maxEntryTokens?: number;
 }
 
+export type ManagedMemoryMode = "once-per-input" | "every-turn";
+
+/**
+ * Explicit host opt-in for managed Memory recall. Presence of this policy on
+ * an agent enables the managed path (unless `enabled: false`); omitting it
+ * preserves legacy MemoryPort behavior.
+ */
+export interface ManagedMemoryPolicy {
+  readonly enabled?: boolean;
+  /** Retrieve references once per user input (default) or every model turn. */
+  readonly mode?: ManagedMemoryMode;
+  /** Maximum references requested per retrieval. Defaults to 5. */
+  readonly limit?: number;
+  /** Maximum estimated tokens for the bounded per-invocation memory block. Defaults to 400. */
+  readonly maxTokens?: number;
+  /** Fail the run when retrieval or resolution is unavailable; otherwise omit with a warning event. */
+  readonly required?: boolean;
+}
+
+/** Opaque reference to a selected memory revision. Never carries a raw value. */
+export interface ManagedMemoryReference {
+  readonly recordId: string;
+  readonly category: string;
+  readonly key: string;
+  readonly generation: number;
+  readonly revision: number;
+}
+
+/** Journal-safe managed retrieval result: scoped references + budget metadata only. */
+export interface ManagedMemoryRetrievalResult {
+  readonly id: string;
+  readonly forMessageId: string;
+  readonly references: readonly ManagedMemoryReference[];
+  readonly estimatedTokens?: number;
+  readonly truncated?: boolean;
+  readonly budgetTokens?: number;
+  readonly limit?: number;
+}
+
+/** Durable per-message managed retrieval record stored in RunState. */
+export interface ManagedMemoryRetrievalRecord extends ManagedMemoryRetrievalResult {
+  readonly createdAtMs: number;
+}
+
+/** Fresh resolution request made at an uncommitted model-call boundary. */
+export interface ManagedMemoryResolveQuery {
+  readonly runId: string;
+  readonly threadId?: string;
+  readonly turn: number;
+  readonly identity: RunIdentity;
+  readonly forMessageId: string;
+  readonly references: readonly ManagedMemoryReference[];
+  readonly maxTokens: number;
+}
+
+/** Live resolved entry. Raw text lives only in the transient model request. */
+export interface ManagedMemoryResolvedEntry {
+  readonly reference: ManagedMemoryReference;
+  readonly text: string;
+  readonly estimatedTokens?: number;
+}
+
+export interface ManagedMemoryResolution {
+  readonly entries: readonly ManagedMemoryResolvedEntry[];
+  readonly droppedReferences?: readonly string[];
+}
+
+export interface ManagedMemoryRecallQuery {
+  readonly runId: string;
+  readonly threadId?: string;
+  readonly turn: number;
+  readonly identity: RunIdentity;
+  readonly queryText: string;
+  readonly forMessageId: string;
+  readonly limit: number;
+  readonly maxTokens: number;
+}
+
 export interface MemoryEntry {
   id: string;
   runId?: string;
