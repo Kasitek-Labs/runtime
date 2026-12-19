@@ -1,6 +1,6 @@
 # Execution flow
 
-> Status: proposed v0.1. Validate against implementation as it evolves.
+> Status: current · validated against the implementation and tests in this repository.
 
 1. Accept the input, definition and execution context; validate the configuration and establish limits.
 2. Restore state if a backend provides it; otherwise initialize messages and counters.

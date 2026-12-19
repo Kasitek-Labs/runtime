@@ -42,4 +42,4 @@ New to the runtime? Start with the [quickstart](guides/quickstart.md) and the [A
 
 ## Diagram sources
 
-SVG and Mermaid source pairs live in `diagrams/`. The HTML atlas is an offline convenience view. Markdown is the editable documentation source.
+SVG and Mermaid source pairs live in `diagrams/`. Markdown is the editable documentation source.

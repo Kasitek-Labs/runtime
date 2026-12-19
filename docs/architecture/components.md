@@ -1,6 +1,6 @@
 # Component architecture
 
-> Status: proposed v0.1. Validate against implementation as it evolves.
+> Status: current · validated against the implementation and tests in this repository.
 
 | Component | Responsibility |
 |---|---|

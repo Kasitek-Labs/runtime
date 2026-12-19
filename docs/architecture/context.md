@@ -1,6 +1,6 @@
 # System context
 
-> Status: proposed v0.1. Validate against implementation as it evolves.
+> Status: current · validated against the implementation and tests in this repository.
 
 The runtime is an embeddable TypeScript library. A host application supplies a definition, run input, identity and configured capability providers. The runtime drives model interactions and returns an outcome or events. It does not expose a mandatory HTTP API or own tenant administration.
 

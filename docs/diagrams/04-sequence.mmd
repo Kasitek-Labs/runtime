@@ -9,7 +9,7 @@ sequenceDiagram
  R->>C: assemble context
  C-->>R: messages and schemas
  R->>A: step(op_id, model call)
- Note over A: Replay recorded result on recovery; otherwise execute
+ Note over A: Replay recorded result on recovery, otherwise execute
  A->>M: infer(messages)
  M-->>A: lookup_menu(8)
  A-->>R: recorded model output

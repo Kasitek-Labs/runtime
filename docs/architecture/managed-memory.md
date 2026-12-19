@@ -1,6 +1,6 @@
 # Managed memory recall and replay boundary
 
-The runtime keeps the legacy `MemoryPort` behavior unchanged. Managed memory is an explicit opt-in path separate from knowledge retrieval, designed for the KasiTek Memory package and Agents bindings (Stage D / MEM-18 and MEM-19).
+The runtime keeps the legacy `MemoryPort` behavior unchanged. Managed memory is an explicit opt-in path separate from knowledge retrieval, designed for the KasiTek Memory package and Agents bindings.
 
 ## Port and policy
 
