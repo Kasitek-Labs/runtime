@@ -1,6 +1,6 @@
 # Security and trust
 
-> Status: proposed v0.1. Validate against implementation as it evolves.
+> Status: current · validated against the implementation and tests in this repository.
 
 The model is not an authorization principal. Every tool invocation, retrieval and delegation must be constrained by host-supplied identity and grants. A child run receives only explicitly delegated authority, never the parent’s full credential set by default.
 
