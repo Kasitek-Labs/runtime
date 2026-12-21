@@ -68,6 +68,10 @@ export interface ToolDefinition {
   connectionId?: string;
   target?: string;
   displayName?: string;
+  /** MCP server name when this tool is exposed by an MCP server. */
+  mcpServerName?: string;
+  /** Original tool name advertised by the MCP server (before any prefix). */
+  mcpToolName?: string;
   annotations?: ToolApprovalMetadata["annotations"];
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
@@ -243,6 +247,29 @@ export interface ModelResponse {
   finishReason: "stop" | "tool_calls" | "length" | "error";
   usage: UsageMetrics;
   reasoning?: string;
+  /** Model actually served by the provider, when it differs from the requested model. */
+  servedModel?: string;
+  /** Provider response/inference identifier, when available. */
+  responseId?: string;
+}
+
+export interface ModelCallObserver {
+  onStart(info: { requestedModel: string; provider?: string; attempt: number }): string;
+  onComplete(info: {
+    callId: string;
+    requestedModel: string;
+    provider?: string;
+    response: ModelResponse;
+    retryCount: number;
+  }): void;
+  onFail(info: {
+    callId: string;
+    requestedModel: string;
+    provider?: string;
+    attempt: number;
+    error: unknown;
+    retryable?: boolean;
+  }): void;
 }
 
 export interface ModelGenerateOptions {
@@ -250,12 +277,20 @@ export interface ModelGenerateOptions {
   onDelta?: (delta: ModelDelta) => void;
   onToolCallDelta?: (delta: ToolCallDelta) => void;
   onReasoningDelta?: (delta: ReasoningDelta) => void;
+  /** Internal runtime hook used by provider wrappers that report each upstream attempt. */
+  modelCallObserver?: ModelCallObserver;
 }
 
 export interface ModelProviderPort {
   readonly id: string;
   readonly capabilities?: ModelCapabilities;
   readonly pricing?: ModelPricing;
+  /**
+   * When true, the provider wrapper reports each real upstream request through
+   * `ModelGenerateOptions.modelCallObserver` instead of having the runtime
+   * emit one outer call event for the whole wrapper invocation.
+   */
+  readonly reportsProviderAttempts?: boolean;
   generate(request: ModelRequest, options?: ModelGenerateOptions): Promise<ModelResponse>;
 }
 

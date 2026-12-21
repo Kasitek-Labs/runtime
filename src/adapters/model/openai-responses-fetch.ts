@@ -43,9 +43,12 @@ interface ResponsesApiUsage {
   output_tokens?: number;
   total_tokens?: number;
   input_tokens_details?: { cached_tokens?: number };
+  output_tokens_details?: { reasoning_tokens?: number };
 }
 
 interface ResponsesApiResponse {
+  id?: string;
+  model?: string;
   status?: string;
   error?: { message?: string; code?: string };
   output?: ResponsesApiOutputItem[];
@@ -270,7 +273,7 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
       content,
       toolCalls,
       finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, usageReported: false },
     };
   }
 
@@ -292,6 +295,7 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
     }
     const inputTokens = data.usage?.input_tokens ?? 0;
     const outputTokens = data.usage?.output_tokens ?? 0;
+    const reasoningTokens = data.usage?.output_tokens_details?.reasoning_tokens;
     return {
       content,
       toolCalls,
@@ -301,7 +305,11 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: data.usage?.total_tokens ?? inputTokens + outputTokens,
         cachedInputTokens: data.usage?.input_tokens_details?.cached_tokens,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        ...(data.usage === undefined ? { usageReported: false } : {}),
       },
+      ...(typeof data.model === "string" && data.model ? { servedModel: data.model } : {}),
+      ...(typeof data.id === "string" && data.id ? { responseId: data.id } : {}),
     };
   }
 }

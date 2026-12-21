@@ -35,6 +35,8 @@ interface AnthropicWireMessage {
 }
 
 interface AnthropicResponseBody {
+  id?: string;
+  model?: string;
   content?: Array<
     | { type: "text"; text?: string }
     | { type: "tool_use"; id?: string; name?: string; input?: JsonObject }
@@ -59,6 +61,8 @@ interface AnthropicSseEvent {
     stop_reason?: string | null;
   };
   message?: {
+    id?: string;
+    model?: string;
     usage?: AnthropicResponseBody["usage"];
   };
   usage?: AnthropicResponseBody["usage"];
@@ -270,7 +274,10 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
           outputTokens,
           totalTokens: inputTokens + outputTokens,
           cachedInputTokens: data.usage?.cache_read_input_tokens,
+          ...(data.usage === undefined ? { usageReported: false } : {}),
         },
+        ...(typeof data.model === "string" && data.model ? { servedModel: data.model } : {}),
+        ...(typeof data.id === "string" && data.id ? { responseId: data.id } : {}),
       };
     }
 
@@ -283,6 +290,9 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedInputTokens: number | undefined;
+    let servedModel: string | undefined;
+    let responseId: string | undefined;
+    let sawUsage = false;
     const toolAcc = new Map<number, { id: string; name: string; argsJson: string }>();
 
     await consumeSseDataLines(bodyOrCheck(response.body), (payload) => {
@@ -295,9 +305,12 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         throw new TerminalRunError(msg, { type: ev.error?.type });
       }
       if (ev.type === "message_start" && ev.message?.usage) {
+        sawUsage = true;
         inputTokens = ev.message.usage.input_tokens ?? inputTokens;
         outputTokens = ev.message.usage.output_tokens ?? outputTokens;
         cachedInputTokens = ev.message.usage.cache_read_input_tokens ?? cachedInputTokens;
+        if (typeof ev.message.model === "string" && ev.message.model) servedModel = ev.message.model;
+        if (typeof ev.message.id === "string" && ev.message.id) responseId = ev.message.id;
       } else if (ev.type === "content_block_start" && ev.index !== undefined) {
         if (ev.content_block?.type === "tool_use") {
           toolAcc.set(ev.index, {
@@ -325,7 +338,10 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         }
       } else if (ev.type === "message_delta") {
         if (ev.delta?.stop_reason !== undefined) stopReason = ev.delta.stop_reason;
-        if (ev.usage?.output_tokens !== undefined) outputTokens = ev.usage.output_tokens;
+        if (ev.usage?.output_tokens !== undefined) {
+          sawUsage = true;
+          outputTokens = ev.usage.output_tokens;
+        }
       }
     });
 
@@ -346,7 +362,10 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: inputTokens + outputTokens,
         cachedInputTokens,
+        ...(sawUsage ? {} : { usageReported: false }),
       },
+      ...(servedModel ? { servedModel } : {}),
+      ...(responseId ? { responseId } : {}),
     };
   }
 }

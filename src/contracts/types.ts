@@ -397,7 +397,10 @@ export interface UsageMetrics {
   outputTokens: number;
   totalTokens: number;
   cachedInputTokens?: number;
+  reasoningTokens?: number;
   costUsd?: number;
+  /** False when the provider response did not include usage telemetry. */
+  usageReported?: boolean;
 }
 
 export interface RunCounters {

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- First-class per-model-call events (`model.started`, `model.completed`, `model.failed`) with served model, usage, cost provenance and retry counts; tool events now include latency and MCP/subagent provenance; `ModelCallObserver` lets provider wrappers report each real upstream attempt. Missing provider usage is marked explicitly as unavailable instead of inferred.
+
 ### Changed
 - Public events now carry `schemaVersion` (`EVENT_SCHEMA_VERSION`, currently 1). Additive within a version; breaking shape changes bump the version.
 - Error codes are registered in `ERROR_CODE_REGISTRY` with retryable flags and a stability policy (never reused/removed within a major line).

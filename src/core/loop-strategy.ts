@@ -10,6 +10,7 @@ import {
   type LimitReason,
   type ManagedMemoryRetrievalRecord,
   type ManagedMemoryRetrievalResult,
+  type ModelCallObserver,
   type ModelFallback,
   type ModelRequest,
   type ModelResponse,
@@ -28,6 +29,7 @@ import {
 } from "../context/index.js";
 import {
   assertNotAborted,
+  computeCostUsd,
   evaluateBudget,
   filterAuthorizedTools,
   resolveSafetyLimits,
@@ -177,6 +179,173 @@ function shrinkMessages(messages: ModelRequest["messages"]): ModelRequest["messa
   return groups.slice(Math.max(0, groups.length - keep)).flat();
 }
 
+function modelFailureCode(err: unknown): string {
+  if (err instanceof ContextWindowExceededError) return "CONTEXT_WINDOW_EXCEEDED";
+  if (err && typeof err === "object") {
+    const record = err as {
+      code?: unknown;
+      name?: unknown;
+      details?: { code?: unknown; type?: unknown };
+    };
+    const detailCode = record.details?.code;
+    if (typeof detailCode === "string" && detailCode.trim()) return detailCode.trim();
+    if (typeof detailCode === "number" && Number.isFinite(detailCode)) return String(detailCode);
+    if (typeof record.code === "string" && record.code.trim()) return record.code.trim();
+    if (typeof record.name === "string" && record.name.trim()) return record.name.trim();
+  }
+  return "MODEL_ERROR";
+}
+
+function modelUsageSummary(usage: ModelResponse["usage"]): {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  reasoningTokens: number | null;
+} {
+  if (usage.usageReported === false) {
+    return { inputTokens: null, outputTokens: null, cachedTokens: null, reasoningTokens: null };
+  }
+  return {
+    inputTokens: Number.isFinite(usage.inputTokens) ? usage.inputTokens : null,
+    outputTokens: Number.isFinite(usage.outputTokens) ? usage.outputTokens : null,
+    cachedTokens:
+      typeof usage.cachedInputTokens === "number" && Number.isFinite(usage.cachedInputTokens)
+        ? usage.cachedInputTokens
+        : null,
+    reasoningTokens:
+      typeof usage.reasoningTokens === "number" && Number.isFinite(usage.reasoningTokens)
+        ? usage.reasoningTokens
+        : null,
+  };
+}
+
+function modelCost(
+  session: RunSession,
+  usage: ModelResponse["usage"],
+): { costUsd: number | null; costSource: "provider" | "estimated" | "unavailable" } {
+  if (usage.usageReported === false) {
+    return { costUsd: null, costSource: "unavailable" };
+  }
+  if (typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd)) {
+    return { costUsd: usage.costUsd, costSource: "provider" };
+  }
+  const estimated = computeCostUsd(
+    usage,
+    session.agent.model.pricing ?? session.model.pricing,
+  );
+  if (estimated !== undefined && Number.isFinite(estimated)) {
+    return { costUsd: estimated, costSource: "estimated" };
+  }
+  return { costUsd: null, costSource: "unavailable" };
+}
+
+function modelEventProvider(session: RunSession, provider: string | undefined): string {
+  return provider ?? session.agent.model.provider ?? session.model.id;
+}
+
+function emitModelStarted(
+  session: RunSession,
+  info: {
+    callId: string;
+    provider?: string;
+    requestedModel: string;
+    attempt: number;
+    timestampMs: number;
+  },
+): void {
+  session.emit({
+    type: "model.started",
+    runId: session.runId,
+    turn: session.state.turn,
+    callId: info.callId,
+    provider: modelEventProvider(session, info.provider),
+    requestedModel: info.requestedModel,
+    attempt: info.attempt,
+    timestampMs: info.timestampMs,
+  });
+}
+
+function emitModelCompleted(
+  session: RunSession,
+  info: {
+    callId: string;
+    provider?: string;
+    requestedModel: string;
+    response: ModelResponse;
+    retryCount: number;
+    startedAt: number;
+    endedAt: number;
+  },
+): void {
+  const modelWithServed = session.model as { lastServedModel?: unknown };
+  const servedFromModel =
+    typeof modelWithServed.lastServedModel === "string" && modelWithServed.lastServedModel.trim()
+      ? modelWithServed.lastServedModel.trim()
+      : undefined;
+  const servedModel =
+    (typeof info.response.servedModel === "string" && info.response.servedModel.trim()
+      ? info.response.servedModel.trim()
+      : undefined) ??
+    servedFromModel ??
+    info.requestedModel;
+  const cost = modelCost(session, info.response.usage);
+  session.emit({
+    type: "model.completed",
+    runId: session.runId,
+    turn: session.state.turn,
+    callId: info.callId,
+    provider: modelEventProvider(session, info.provider),
+    requestedModel: info.requestedModel,
+    servedModel,
+    latencyMs: Math.max(0, info.endedAt - info.startedAt),
+    finishReason: info.response.finishReason,
+    usage: modelUsageSummary(info.response.usage),
+    costUsd: cost.costUsd,
+    costSource: cost.costSource,
+    retryCount: info.retryCount,
+    timestampMs: info.endedAt,
+  });
+}
+
+function emitModelFailed(
+  session: RunSession,
+  info: {
+    callId: string;
+    provider?: string;
+    requestedModel: string;
+    attempt: number;
+    failure: unknown;
+    retryable: boolean;
+    errorCode?: string;
+    startedAt: number;
+    endedAt: number;
+  },
+): void {
+  const aborted = info.failure instanceof SteerInterruptSignal || session.signal.aborted;
+  const errorCode =
+    info.errorCode ??
+    (aborted
+      ? info.failure instanceof SteerInterruptSignal
+        ? "STEERED"
+        : "ABORTED"
+      : isContextOverflow(info.failure) && !(info.failure instanceof ContextWindowExceededError)
+        ? "CONTEXT_OVERFLOW"
+        : modelFailureCode(info.failure));
+  session.emit({
+    type: "model.failed",
+    runId: session.runId,
+    turn: session.state.turn,
+    callId: info.callId,
+    provider: modelEventProvider(session, info.provider),
+    requestedModel: info.requestedModel,
+    attempt: info.attempt,
+    retryable: aborted ? false : info.retryable,
+    errorCode,
+    latencyMs: Math.max(0, info.endedAt - info.startedAt),
+    timestampMs: info.endedAt,
+  });
+}
+
 async function generateWithRetry(
   session: RunSession,
   request: ModelRequest,
@@ -186,6 +355,8 @@ async function generateWithRetry(
   const maxAttempts = Math.max(1, retry?.maxAttempts ?? 3);
   const baseDelay = Math.max(0, retry?.baseDelayMs ?? 500);
   const maxDelay = Math.max(baseDelay, retry?.maxDelayMs ?? 8_000);
+  const reportsProviderAttempts =
+    (session.model as { reportsProviderAttempts?: boolean }).reportsProviderAttempts === true;
   const models: Array<{ provider?: string; model: string }> = [
     { ...(request.provider !== undefined ? { provider: request.provider } : {}), model: request.model },
     ...fallbackModels(session.agent.model, session.agent.fallbacks).map((fallback) => ({
@@ -193,6 +364,51 @@ async function generateWithRetry(
       model: fallback.model,
     })),
   ];
+
+  const activeCalls = new Map<string, { startedAt: number }>();
+  const observer: ModelCallObserver = {
+    onStart(info) {
+      const callId = session.newId("mcall");
+      const startedAt = Date.now();
+      activeCalls.set(callId, { startedAt });
+      emitModelStarted(session, {
+        callId,
+        ...(info.provider !== undefined ? { provider: info.provider } : {}),
+        requestedModel: info.requestedModel,
+        attempt: info.attempt,
+        timestampMs: startedAt,
+      });
+      return callId;
+    },
+    onComplete(info) {
+      const startedAt = activeCalls.get(info.callId)?.startedAt ?? Date.now();
+      activeCalls.delete(info.callId);
+      emitModelCompleted(session, {
+        callId: info.callId,
+        ...(info.provider !== undefined ? { provider: info.provider } : {}),
+        requestedModel: info.requestedModel,
+        response: info.response,
+        retryCount: info.retryCount,
+        startedAt,
+        endedAt: Date.now(),
+      });
+    },
+    onFail(info) {
+      const startedAt = activeCalls.get(info.callId)?.startedAt ?? Date.now();
+      activeCalls.delete(info.callId);
+      emitModelFailed(session, {
+        callId: info.callId,
+        ...(info.provider !== undefined ? { provider: info.provider } : {}),
+        requestedModel: info.requestedModel,
+        attempt: info.attempt,
+        failure: info.error,
+        retryable:
+          info.retryable ?? (isRetryable(info.error) || isContextOverflow(info.error)),
+        startedAt,
+        endedAt: Date.now(),
+      });
+    },
+  };
 
   let lastError: unknown;
   for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
@@ -217,11 +433,64 @@ async function generateWithRetry(
                 : timeoutSignal,
           }
         : options;
+      const observerOptions = reportsProviderAttempts
+        ? { ...(callOptions ?? {}), modelCallObserver: observer }
+        : callOptions;
+      const callId = reportsProviderAttempts ? undefined : session.newId("mcall");
+      const provider = currentRequest.provider ?? session.agent.model.provider ?? session.model.id;
+      const requestedModel = currentRequest.model;
+      const startedAt = Date.now();
+      if (callId) {
+        emitModelStarted(session, {
+          callId,
+          provider,
+          requestedModel,
+          attempt,
+          timestampMs: startedAt,
+        });
+      }
       try {
-        return await session.model.generate(currentRequest, callOptions);
+        const response = await session.model.generate(currentRequest, observerOptions);
+        if (callId) {
+          emitModelCompleted(session, {
+            callId,
+            provider,
+            requestedModel,
+            response,
+            retryCount: attempt - 1,
+            startedAt,
+            endedAt: Date.now(),
+          });
+        }
+        return response;
       } catch (err) {
+        const failure = timeoutSignal?.aborted && !options?.signal?.aborted
+          ? new RetryableOperationError(`Model call timed out after ${timeoutMs}ms`)
+          : err;
+        const aborted = failure instanceof SteerInterruptSignal || session.signal.aborted;
+        const retryable =
+          !aborted &&
+          (failure instanceof RetryableOperationError ||
+            timeoutSignal?.aborted === true ||
+            isRetryable(failure) ||
+            isContextOverflow(failure));
+        if (callId) {
+          emitModelFailed(session, {
+            callId,
+            provider,
+            requestedModel,
+            attempt,
+            failure,
+            retryable,
+            ...(timeoutSignal?.aborted && !options?.signal?.aborted && !aborted
+              ? { errorCode: "MODEL_TIMEOUT" }
+              : {}),
+            startedAt,
+            endedAt: Date.now(),
+          });
+        }
         if (timeoutSignal?.aborted && !options?.signal?.aborted) {
-          lastError = new RetryableOperationError(`Model call timed out after ${timeoutMs}ms`);
+          lastError = failure;
           if (attempt >= maxAttempts) break;
           const delay = Math.min(maxDelay, baseDelay * 2 ** (attempt - 1));
           session.emit({
@@ -235,10 +504,10 @@ async function generateWithRetry(
           await sleep(delay, session.signal);
           continue;
         }
-        lastError = err;
-        if (err instanceof SteerInterruptSignal || session.signal.aborted) throw err;
+        lastError = failure;
+        if (failure instanceof SteerInterruptSignal || session.signal.aborted) throw failure;
 
-        if (isContextOverflow(err) && attempt < maxAttempts) {
+        if (isContextOverflow(failure) && attempt < maxAttempts) {
           currentRequest = { ...currentRequest, messages: shrinkMessages(currentRequest.messages) };
           session.emit({
             type: "run.retried",
@@ -251,7 +520,7 @@ async function generateWithRetry(
           continue;
         }
 
-        if (!isRetryable(err) || attempt >= maxAttempts) break;
+        if (!isRetryable(failure) || attempt >= maxAttempts) break;
 
         const delay = Math.min(maxDelay, baseDelay * 2 ** (attempt - 1));
         session.emit({
@@ -260,7 +529,7 @@ async function generateWithRetry(
           turn: session.state.turn,
           attempt,
           delayMs: delay,
-          reason: err instanceof Error ? err.message : String(err),
+          reason: failure instanceof Error ? failure.message : String(failure),
         });
         await sleep(delay, session.signal);
       }

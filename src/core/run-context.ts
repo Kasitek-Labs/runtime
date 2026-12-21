@@ -34,6 +34,8 @@ import {
   type ToolCallRequest,
   type ToolDefinition,
   type ToolApprovalDecision,
+  type ToolEventProvenance,
+  type ToolEventSource,
   type ApprovalStore,
   type ApprovalReviewer,
   type UsageMetrics,
@@ -83,6 +85,7 @@ export interface RunSession {
   dynamicTools: Set<string>;
   approvalDecisions: Map<string, ToolApprovalDecision>;
   toolCallCache: Map<string, JsonValue>;
+  toolStarts: Map<string, number>;
   repeatedToolCalls: number;
   readonly signal: AbortSignal;
   readonly runAbortController: AbortController;
@@ -292,6 +295,7 @@ export function createRunSession(params: {
     dynamicTools: new Set(),
     approvalDecisions: new Map(Object.entries(state.approvalDecisions ?? {})),
     toolCallCache: new Map(),
+    toolStarts: new Map(),
     repeatedToolCalls: 0,
     signal: runAbortController.signal,
     runAbortController,
@@ -452,6 +456,27 @@ export function startTelemetrySpan(
   return span ?? { end: () => {} };
 }
 
+export function toolProvenanceFor(tool: ToolDefinition | undefined): Required<Pick<ToolEventProvenance, "toolSource">> & Omit<ToolEventProvenance, "toolSource" | "latencyMs"> {
+  let toolSource: ToolEventSource = "builtin";
+  if (tool?.source === "mcp") toolSource = "mcp";
+  else if (tool?.source === "delegation" || tool?.source === "handoff") toolSource = "subagent";
+  return {
+    toolSource,
+    ...(tool?.mcpServerName ? { mcpServerName: tool.mcpServerName } : {}),
+    ...(tool?.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
+  };
+}
+
+export function markToolRequested(session: RunSession, callId: string): void {
+  session.toolStarts.set(callId, Date.now());
+}
+
+export function toolLatencyMs(session: RunSession, callId: string): number | undefined {
+  const startedAt = session.toolStarts.get(callId);
+  if (startedAt === undefined) return undefined;
+  return Math.max(0, Date.now() - startedAt);
+}
+
 export async function setRunStatus(session: RunSession, to: RunStatus): Promise<void> {
   if (isTerminalStatus(session.state.status)) {
     return;
@@ -523,6 +548,8 @@ export async function recordToolResult(
       ...(artifactRef !== undefined ? { artifactRef } : {}),
     });
   }
+  const tool = session.toolMap.get(toolName);
+  const latencyMs = toolLatencyMs(session, callId);
   session.emit({
     type: "tool.completed",
     runId: session.runId,
@@ -531,6 +558,8 @@ export async function recordToolResult(
     toolName,
     result: content,
     isError,
+    ...(latencyMs !== undefined ? { latencyMs } : {}),
+    ...toolProvenanceFor(tool),
   });
 }
 
@@ -541,6 +570,7 @@ export function recordApprovalDenial(
   reason: string,
 ): void {
   const cleanReason = session.redactor.redactString(reason);
+  const latencyMs = toolLatencyMs(session, callId);
   session.emit({
     type: "tool.denied",
     runId: session.runId,
@@ -548,6 +578,8 @@ export function recordApprovalDenial(
     callId,
     toolName,
     reason: cleanReason,
+    ...(latencyMs !== undefined ? { latencyMs } : {}),
+    ...toolProvenanceFor(session.toolMap.get(toolName)),
   });
   session.state.messages.push({
     id: session.newId("tool"),

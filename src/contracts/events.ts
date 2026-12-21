@@ -31,6 +31,24 @@ export type PauseReason =
  */
 export const EVENT_SCHEMA_VERSION = 1;
 
+export type ToolEventSource = "builtin" | "mcp" | "subagent";
+
+export interface ToolEventProvenance {
+  latencyMs?: number;
+  toolSource?: ToolEventSource;
+  mcpServerName?: string;
+  mcpToolName?: string;
+}
+
+export interface ModelCallUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  reasoningTokens: number | null;
+}
+
+export type ModelCostSource = "provider" | "estimated" | "unavailable";
+
 type RunEventBase =
   | {
       type: "run.started";
@@ -108,22 +126,61 @@ type RunEventBase =
       usage: UsageMetrics;
     }
   | {
+      type: "model.started";
+      runId: string;
+      turn: number;
+      callId: string;
+      provider: string;
+      requestedModel: string;
+      attempt: number;
+      timestampMs: number;
+    }
+  | {
+      type: "model.completed";
+      runId: string;
+      turn: number;
+      callId: string;
+      provider: string;
+      requestedModel: string;
+      servedModel: string;
+      latencyMs: number;
+      finishReason: "stop" | "tool_calls" | "length" | "error";
+      usage: ModelCallUsage;
+      costUsd: number | null;
+      costSource: ModelCostSource;
+      retryCount: number;
+      timestampMs: number;
+    }
+  | {
+      type: "model.failed";
+      runId: string;
+      turn: number;
+      callId: string;
+      provider: string;
+      requestedModel: string;
+      attempt: number;
+      retryable: boolean;
+      errorCode: string;
+      latencyMs: number;
+      timestampMs: number;
+    }
+  | ({
       type: "tool.requested";
       runId: string;
       turn: number;
       callId: string;
       toolName: string;
       arguments: JsonObject;
-    }
-  | {
+    } & ToolEventProvenance)
+  | ({
       type: "tool.denied";
       runId: string;
       turn: number;
       callId: string;
       toolName: string;
       reason: string;
-    }
-  | {
+    } & ToolEventProvenance)
+  | ({
       type: "tool.completed";
       runId: string;
       turn: number;
@@ -131,7 +188,7 @@ type RunEventBase =
       toolName: string;
       result: JsonValue;
       isError: boolean;
-    }
+    } & ToolEventProvenance)
   | {
       type: "tool.truncated";
       runId: string;
@@ -161,15 +218,15 @@ type RunEventBase =
       turn: number;
       tools: readonly string[];
     }
-  | {
+  | ({
       type: "tool.timed_out";
       runId: string;
       turn: number;
       callId: string;
       toolName: string;
       timeoutMs: number;
-    }
-  | {
+    } & ToolEventProvenance)
+  | ({
       type: "tool.retried";
       runId: string;
       turn: number;
@@ -178,7 +235,7 @@ type RunEventBase =
       attempt: number;
       delayMs: number;
       reason: string;
-    }
+    } & ToolEventProvenance)
   | {
       type: "run.steered";
       runId: string;

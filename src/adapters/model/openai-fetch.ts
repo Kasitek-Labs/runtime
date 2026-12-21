@@ -56,6 +56,8 @@ interface WireErrorObject {
 
 interface WireCompletionResponse {
   error?: WireErrorObject;
+  id?: string;
+  model?: string;
   choices?: Array<{
     message?: {
       content?: string | null;
@@ -71,11 +73,14 @@ interface WireCompletionResponse {
     completion_tokens?: number;
     total_tokens?: number;
     prompt_tokens_details?: { cached_tokens?: number };
+    completion_tokens_details?: { reasoning_tokens?: number };
   };
 }
 
 interface WireStreamChunk {
   error?: WireErrorObject;
+  id?: string;
+  model?: string;
   choices?: Array<{
     delta?: {
       content?: string | null;
@@ -293,6 +298,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
       ];
       const inputTokens = data.usage?.prompt_tokens ?? 0;
       const outputTokens = data.usage?.completion_tokens ?? 0;
+      const reasoningTokens = data.usage?.completion_tokens_details?.reasoning_tokens;
       return {
         content: parsedContent.content,
         toolCalls,
@@ -302,7 +308,11 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
           outputTokens,
           totalTokens: data.usage?.total_tokens ?? inputTokens + outputTokens,
           cachedInputTokens: data.usage?.prompt_tokens_details?.cached_tokens,
+          ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+          ...(data.usage === undefined ? { usageReported: false } : {}),
         },
+        ...(typeof data.model === "string" && data.model ? { servedModel: data.model } : {}),
+        ...(typeof data.id === "string" && data.id ? { responseId: data.id } : {}),
       };
     }
 
@@ -320,11 +330,15 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
     let content = "";
     let finishReasonRaw: string | null | undefined;
     let usage: WireCompletionResponse["usage"] | undefined;
+    let servedModel: string | undefined;
+    let responseId: string | undefined;
     const toolAcc = new Map<number, { id: string; name: string; args: string }>();
 
     await consumeSseDataLines(body, (payload) => {
       const chunk = JSON.parse(payload) as WireStreamChunk;
       if (chunk.error) throwWireError(chunk.error);
+      if (typeof chunk.model === "string" && chunk.model) servedModel = chunk.model;
+      if (typeof chunk.id === "string" && chunk.id) responseId = chunk.id;
       if (chunk.usage) usage = chunk.usage;
       const choice = chunk.choices?.[0];
       if (!choice) return;
@@ -372,6 +386,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
     ];
     const inputTokens = usage?.prompt_tokens ?? 0;
     const outputTokens = usage?.completion_tokens ?? 0;
+    const reasoningTokens = usage?.completion_tokens_details?.reasoning_tokens;
 
     return {
       content: parsedContent.content,
@@ -382,7 +397,11 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: usage?.total_tokens ?? inputTokens + outputTokens,
         cachedInputTokens: usage?.prompt_tokens_details?.cached_tokens,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        ...(usage === undefined ? { usageReported: false } : {}),
       },
+      ...(servedModel ? { servedModel } : {}),
+      ...(responseId ? { responseId } : {}),
     };
   }
 }
