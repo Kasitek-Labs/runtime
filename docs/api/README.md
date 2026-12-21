@@ -164,9 +164,12 @@ Commonly consumed events:
 | `state.transition` | `from`, `to`, `turn` |
 | `text.delta` | `delta` (streaming model text) |
 | `reasoning.delta` | `delta` (provider reasoning, when available) |
-| `tool.requested` | `callId`, `toolName`, `arguments` |
-| `tool.completed` | `callId`, `toolName`, `result`, `isError` |
-| `tool.denied` | `toolName`, `reason` |
+| `model.started` | `callId`, `provider`, `requestedModel`, `attempt`, `timestampMs` |
+| `model.completed` | `callId`, `provider`, `requestedModel`, `servedModel`, `latencyMs`, `finishReason`, `usage { inputTokens, outputTokens, cachedTokens, reasoningTokens }`, `costUsd`, `costSource`, `retryCount`, `timestampMs` |
+| `model.failed` | `callId`, `provider`, `requestedModel`, `attempt`, `retryable`, `errorCode`, `latencyMs`, `timestampMs` |
+| `tool.requested` | `callId`, `toolName`, `arguments`, `toolSource`, optional `mcpServerName` / `mcpToolName` |
+| `tool.completed` | `callId`, `toolName`, `result`, `isError`, `latencyMs`, `toolSource`, optional `mcpServerName` / `mcpToolName` |
+| `tool.denied` | `toolName`, `reason`, `latencyMs`, `toolSource` |
 | `run.waiting` | `pendingApprovals` |
 | `run.completed` | `output`, `finishReason`, `counters` |
 | `run.failed` | `code`, `message`, `counters` |

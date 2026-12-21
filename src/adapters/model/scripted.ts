@@ -14,6 +14,8 @@ export interface ScriptedTurn {
   toolCalls?: readonly ToolCallRequest[];
   finishReason?: ModelResponse["finishReason"];
   usage?: Partial<UsageMetrics>;
+  servedModel?: string;
+  responseId?: string;
   delayMs?: number;
   error?: Error;
 }
@@ -99,9 +101,16 @@ export class ScriptedModelAdapter implements ModelProviderPort {
         inputTokens,
         outputTokens,
         totalTokens: turn.usage?.totalTokens ?? inputTokens + outputTokens,
-        cachedInputTokens: turn.usage?.cachedInputTokens,
-        costUsd: turn.usage?.costUsd,
+        ...(turn.usage?.cachedInputTokens !== undefined
+          ? { cachedInputTokens: turn.usage.cachedInputTokens }
+          : {}),
+        ...(turn.usage?.reasoningTokens !== undefined
+          ? { reasoningTokens: turn.usage.reasoningTokens }
+          : {}),
+        ...(turn.usage?.costUsd !== undefined ? { costUsd: turn.usage.costUsd } : {}),
       },
+      ...(turn.servedModel ? { servedModel: turn.servedModel } : {}),
+      ...(turn.responseId ? { responseId: turn.responseId } : {}),
     };
   }
 }

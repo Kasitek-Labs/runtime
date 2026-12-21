@@ -397,6 +397,7 @@ export interface UsageMetrics {
   outputTokens: number;
   totalTokens: number;
   cachedInputTokens?: number;
+  reasoningTokens?: number;
   costUsd?: number;
 }
 

@@ -11,21 +11,35 @@ A model turn emits:
 ```text
 turn.started
 step.started(context)
-context.retrieval?           // once per user input
+context.retrieval?           // once per user input (or every turn)
 context.usage
 context.compacted?
 step.completed(context)
 step.started(model)
 message.started
+model.started*
+model.failed*                // retryable attempt; followed by another model.started
 text.delta* | reasoning.delta* | tool_call.delta*
+model.completed              // per provider request, with usage, cost provenance and retryCount
+turn.completed
 message.completed
 step.completed(model)
-turn.completed
 step.started(tools)?         // only when tools run
 tool.requested*
-tool.completed* | tool.truncated* | tool.timed_out*
+tool.completed* | tool.truncated* | tool.timed_out* | tool.denied* | tool.retried*
 step.completed(tools)?
 ```
+
+`model.started`, `model.completed`, and `model.failed` are emitted at the
+provider request boundary. Each call attempt has its own `callId`; every
+`model.started` is closed by either `model.completed` or `model.failed`.
+`model.completed` reports the served model, latency, finish reason, token
+usage (including optional cached and reasoning tokens), cost with
+`costSource` (`provider`, `estimated`, or `unavailable`), and `retryCount`.
+Tool events include `toolSource` (`builtin`, `mcp`, or `subagent`), optional
+`mcpServerName`/`mcpToolName`, and `latencyMs` when measured. Latency and
+MCP provenance are additive optional fields on the existing tool event
+shapes.
 
 ## Message assembly
 

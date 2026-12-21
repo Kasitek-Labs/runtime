@@ -56,6 +56,7 @@ export interface McpClientTransport {
 
 export interface McpToolAdapterOptions {
   serverUrl?: string;
+  serverName?: string;
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
   transport?: McpClientTransport;
@@ -208,6 +209,9 @@ export class McpToolAdapter {
 
         return {
           name: exposedName,
+          source: "mcp",
+          ...(this.options.serverName ? { mcpServerName: this.options.serverName } : {}),
+          mcpToolName: desc.name,
           description: desc.description ?? `MCP tool ${desc.name}`,
           inputSchema: desc.inputSchema ?? { type: "object", properties: {} },
           ...(desc.annotations ? { annotations: normalizeAnnotations(desc.annotations) } : {}),

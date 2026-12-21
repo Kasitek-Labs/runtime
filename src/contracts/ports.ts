@@ -68,6 +68,10 @@ export interface ToolDefinition {
   connectionId?: string;
   target?: string;
   displayName?: string;
+  /** MCP server name when this tool is exposed by an MCP server. */
+  mcpServerName?: string;
+  /** Original tool name advertised by the MCP server (before any prefix). */
+  mcpToolName?: string;
   annotations?: ToolApprovalMetadata["annotations"];
   requiredGrants?: readonly string[];
   requiresApproval?: boolean | ((args: JsonObject, identity: RunIdentity) => boolean);
@@ -243,6 +247,10 @@ export interface ModelResponse {
   finishReason: "stop" | "tool_calls" | "length" | "error";
   usage: UsageMetrics;
   reasoning?: string;
+  /** Model actually served by the provider, when it differs from the requested model. */
+  servedModel?: string;
+  /** Provider response/inference identifier, when available. */
+  responseId?: string;
 }
 
 export interface ModelGenerateOptions {

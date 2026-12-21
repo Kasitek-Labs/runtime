@@ -33,6 +33,8 @@ interface GeminiContent {
 
 interface GeminiResponseBody {
   error?: { code?: number; message?: string; status?: string };
+  modelVersion?: string;
+  responseId?: string;
   candidates?: Array<{
     content?: { parts?: GeminiPart[] };
     finishReason?: string;
@@ -42,6 +44,7 @@ interface GeminiResponseBody {
     candidatesTokenCount?: number;
     totalTokenCount?: number;
     cachedContentTokenCount?: number;
+    thoughtsTokenCount?: number;
   };
 }
 
@@ -234,6 +237,8 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
     const toolCalls: ToolCallRequest[] = [];
     let finishReasonRaw: string | undefined;
     let usage: GeminiResponseBody["usageMetadata"] | undefined;
+    let servedModel: string | undefined;
+    let responseId: string | undefined;
 
     await consumeSseDataLines(response.body, (payload) => {
       const chunk = JSON.parse(payload) as GeminiResponseBody;
@@ -242,6 +247,8 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
           code: chunk.error.code,
         });
       }
+      if (chunk.modelVersion) servedModel = chunk.modelVersion;
+      if (chunk.responseId) responseId = chunk.responseId;
       if (chunk.usageMetadata) usage = chunk.usageMetadata;
       const cand = chunk.candidates?.[0];
       if (!cand) return;
@@ -270,6 +277,7 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
 
     const inputTokens = usage?.promptTokenCount ?? 0;
     const outputTokens = usage?.candidatesTokenCount ?? 0;
+    const reasoningTokens = usage?.thoughtsTokenCount;
     return {
       content,
       toolCalls,
@@ -279,7 +287,10 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: usage?.totalTokenCount ?? inputTokens + outputTokens,
         cachedInputTokens: usage?.cachedContentTokenCount,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
       },
+      ...(servedModel ? { servedModel } : {}),
+      ...(responseId ? { responseId } : {}),
     };
   }
 
@@ -300,6 +311,7 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
     }
     const inputTokens = data.usageMetadata?.promptTokenCount ?? 0;
     const outputTokens = data.usageMetadata?.candidatesTokenCount ?? 0;
+    const reasoningTokens = data.usageMetadata?.thoughtsTokenCount;
     return {
       content,
       toolCalls,
@@ -309,7 +321,10 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: data.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens,
         cachedInputTokens: data.usageMetadata?.cachedContentTokenCount,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
       },
+      ...(typeof data.modelVersion === "string" && data.modelVersion ? { servedModel: data.modelVersion } : {}),
+      ...(typeof data.responseId === "string" && data.responseId ? { responseId: data.responseId } : {}),
     };
   }
 }

@@ -35,11 +35,14 @@ import {
   SteerInterruptSignal,
   createStepSignal,
   flushPendingSteers,
+  markToolRequested,
   recordApprovalDenial,
   recordToolResult,
   setRunStatus,
   startTelemetrySpan,
   toErrorMessage,
+  toolLatencyMs,
+  toolProvenanceFor,
   type RunSession,
 } from "./run-context.js";
 
@@ -77,8 +80,10 @@ function preflightAction(
   alreadyApproved: boolean,
 ): PreflightEntry {
   const { runId, state, agent, identity, toolMap } = session;
+  const tool = toolMap.get(toolCall.name);
 
   if (!alreadyApproved) {
+    markToolRequested(session, toolCall.callId);
     session.emit({
       type: "tool.requested",
       runId,
@@ -86,10 +91,10 @@ function preflightAction(
       callId: toolCall.callId,
       toolName: toolCall.name,
       arguments: toolCall.arguments,
+      ...toolProvenanceFor(tool),
     });
   }
 
-  const tool = toolMap.get(toolCall.name);
   if (!tool) {
     const inCatalog = session.agent.toolCatalog?.some((candidate) => candidate.name === toolCall.name);
     return {
@@ -120,6 +125,10 @@ function preflightAction(
       callId: toolCall.callId,
       toolName: toolCall.name,
       reason,
+      ...(toolLatencyMs(session, toolCall.callId) !== undefined
+        ? { latencyMs: toolLatencyMs(session, toolCall.callId) }
+        : {}),
+      ...toolProvenanceFor(tool),
     });
     if (agent.unauthorizedToolMode === "fail-run") {
       throw new PolicyViolationError(reason, {
@@ -162,6 +171,10 @@ function preflightAction(
       callId: toolCall.callId,
       toolName: toolCall.name,
       reason: evaluation.reason,
+      ...(toolLatencyMs(session, toolCall.callId) !== undefined
+        ? { latencyMs: toolLatencyMs(session, toolCall.callId) }
+        : {}),
+      ...toolProvenanceFor(tool),
     });
     return {
       kind: "immediate_error",
@@ -633,6 +646,8 @@ async function invokeToolStep(
           const timedOut =
             timeoutMs > 0 && err instanceof Error && /timed out after/.test(err.message);
           if (timedOut) {
+            const provenance = toolProvenanceFor(entry.tool);
+            const latencyMs = toolLatencyMs(session, entry.toolCall.callId);
             session.emit({
               type: "tool.timed_out",
               runId,
@@ -640,11 +655,14 @@ async function invokeToolStep(
               callId: entry.toolCall.callId,
               toolName: entry.toolCall.name,
               timeoutMs,
+              ...(latencyMs !== undefined ? { latencyMs } : {}),
+              ...provenance,
             });
           }
           if (isFatalToolError(err) || err instanceof SteerInterruptSignal) throw err;
           if (attempt >= maxAttempts) throw err;
           const delay = Math.min(maxDelay, baseDelay * 2 ** (attempt - 1));
+          const latencyMs = toolLatencyMs(session, entry.toolCall.callId);
           session.emit({
             type: "tool.retried",
             runId,
@@ -654,6 +672,8 @@ async function invokeToolStep(
             attempt,
             delayMs: delay,
             reason: toErrorMessage(err),
+            ...(latencyMs !== undefined ? { latencyMs } : {}),
+            ...toolProvenanceFor(entry.tool),
           });
           if (delay > 0) {
             await new Promise<void>((resolve) => setTimeout(resolve, delay));
@@ -694,6 +714,7 @@ async function invokeToolStep(
 
     if (timer) clearTimeout(timer);
     if (timeoutController.signal.aborted && !stepSignal.aborted) {
+      const latencyMs = toolLatencyMs(session, entry.toolCall.callId);
       session.emit({
         type: "tool.timed_out",
         runId,
@@ -701,6 +722,8 @@ async function invokeToolStep(
         callId: entry.toolCall.callId,
         toolName: entry.toolCall.name,
         timeoutMs,
+        ...(latencyMs !== undefined ? { latencyMs } : {}),
+        ...toolProvenanceFor(entry.tool),
       });
       isError = true;
       result = { error: `Tool timed out after ${timeoutMs}ms` };
@@ -898,6 +921,7 @@ export async function runActionBatch(
     const cacheKey = toolCallKey(toolCall);
     if (session.toolCallCache.has(cacheKey)) {
       session.repeatedToolCalls += 1;
+      markToolRequested(session, toolCall.callId);
       session.emit({
         type: "tool.requested",
         runId: session.runId,
@@ -905,6 +929,7 @@ export async function runActionBatch(
         callId: toolCall.callId,
         toolName: toolCall.name,
         arguments: toolCall.arguments,
+        ...toolProvenanceFor(session.toolMap.get(toolCall.name)),
       });
       await recordToolResult(
         session,
