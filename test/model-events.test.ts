@@ -93,6 +93,67 @@ describe("first-class model call events", () => {
     expect(completed[0]!.latencyMs).toBeGreaterThanOrEqual(0);
   });
 
+  it("delegates model call events to provider wrappers that report upstream attempts", async () => {
+    const events: RunEvent[] = [];
+    const wrapper = {
+      id: "wrapper-provider",
+      reportsProviderAttempts: true as const,
+      async generate(_request: unknown, options?: { modelCallObserver?: import("../src/index.js").ModelCallObserver }) {
+        const first = options?.modelCallObserver?.onStart({
+          requestedModel: "m",
+          provider: "wrapped-primary",
+          attempt: 1,
+        })!;
+        options?.modelCallObserver?.onFail({
+          callId: first,
+          requestedModel: "m",
+          provider: "wrapped-primary",
+          attempt: 1,
+          error: new Error("retry me"),
+          retryable: true,
+        });
+        const second = options?.modelCallObserver?.onStart({
+          requestedModel: "m",
+          provider: "wrapped-primary",
+          attempt: 2,
+        })!;
+        const response = {
+          content: "done",
+          toolCalls: [],
+          finishReason: "stop" as const,
+          servedModel: "m-served",
+          usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+        };
+        options?.modelCallObserver?.onComplete({
+          callId: second,
+          requestedModel: "m",
+          provider: "wrapped-primary",
+          response,
+          retryCount: 1,
+        });
+        return response;
+      },
+    };
+    const outcome = await createAgentRuntime({ model: wrapper }).run(
+      { id: "wrapped-events", instructions: "sys", model: { model: "m" } },
+      { prompt: "hi", runId: "wrapped-run" },
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(outcome.status).toBe("Completed");
+    const started = events.filter((event) => event.type === "model.started");
+    const failed = events.filter((event) => event.type === "model.failed");
+    const completed = events.filter((event) => event.type === "model.completed");
+    expect(started).toHaveLength(2);
+    expect(failed).toHaveLength(1);
+    expect(completed).toHaveLength(1);
+    expect(started[0]).toMatchObject({ provider: "wrapped-primary", attempt: 1 });
+    expect(completed[0]).toMatchObject({
+      provider: "wrapped-primary",
+      servedModel: "m-served",
+      retryCount: 1,
+    });
+  });
+
   it("uses provider cost when reported and marks unavailable costs explicitly", async () => {
     const providerCostEvents: RunEvent[] = [];
     await createAgentRuntime({

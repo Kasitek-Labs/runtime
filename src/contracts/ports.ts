@@ -253,17 +253,44 @@ export interface ModelResponse {
   responseId?: string;
 }
 
+export interface ModelCallObserver {
+  onStart(info: { requestedModel: string; provider?: string; attempt: number }): string;
+  onComplete(info: {
+    callId: string;
+    requestedModel: string;
+    provider?: string;
+    response: ModelResponse;
+    retryCount: number;
+  }): void;
+  onFail(info: {
+    callId: string;
+    requestedModel: string;
+    provider?: string;
+    attempt: number;
+    error: unknown;
+    retryable?: boolean;
+  }): void;
+}
+
 export interface ModelGenerateOptions {
   signal?: AbortSignal;
   onDelta?: (delta: ModelDelta) => void;
   onToolCallDelta?: (delta: ToolCallDelta) => void;
   onReasoningDelta?: (delta: ReasoningDelta) => void;
+  /** Internal runtime hook used by provider wrappers that report each upstream attempt. */
+  modelCallObserver?: ModelCallObserver;
 }
 
 export interface ModelProviderPort {
   readonly id: string;
   readonly capabilities?: ModelCapabilities;
   readonly pricing?: ModelPricing;
+  /**
+   * When true, the provider wrapper reports each real upstream request through
+   * `ModelGenerateOptions.modelCallObserver` instead of having the runtime
+   * emit one outer call event for the whole wrapper invocation.
+   */
+  readonly reportsProviderAttempts?: boolean;
   generate(request: ModelRequest, options?: ModelGenerateOptions): Promise<ModelResponse>;
 }
 
