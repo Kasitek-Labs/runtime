@@ -274,6 +274,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
           outputTokens,
           totalTokens: inputTokens + outputTokens,
           cachedInputTokens: data.usage?.cache_read_input_tokens,
+          ...(data.usage === undefined ? { usageReported: false } : {}),
         },
         ...(typeof data.model === "string" && data.model ? { servedModel: data.model } : {}),
         ...(typeof data.id === "string" && data.id ? { responseId: data.id } : {}),
@@ -291,6 +292,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
     let cachedInputTokens: number | undefined;
     let servedModel: string | undefined;
     let responseId: string | undefined;
+    let sawUsage = false;
     const toolAcc = new Map<number, { id: string; name: string; argsJson: string }>();
 
     await consumeSseDataLines(bodyOrCheck(response.body), (payload) => {
@@ -303,6 +305,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         throw new TerminalRunError(msg, { type: ev.error?.type });
       }
       if (ev.type === "message_start" && ev.message?.usage) {
+        sawUsage = true;
         inputTokens = ev.message.usage.input_tokens ?? inputTokens;
         outputTokens = ev.message.usage.output_tokens ?? outputTokens;
         cachedInputTokens = ev.message.usage.cache_read_input_tokens ?? cachedInputTokens;
@@ -335,7 +338,10 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         }
       } else if (ev.type === "message_delta") {
         if (ev.delta?.stop_reason !== undefined) stopReason = ev.delta.stop_reason;
-        if (ev.usage?.output_tokens !== undefined) outputTokens = ev.usage.output_tokens;
+        if (ev.usage?.output_tokens !== undefined) {
+          sawUsage = true;
+          outputTokens = ev.usage.output_tokens;
+        }
       }
     });
 
@@ -356,6 +362,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: inputTokens + outputTokens,
         cachedInputTokens,
+        ...(sawUsage ? {} : { usageReported: false }),
       },
       ...(servedModel ? { servedModel } : {}),
       ...(responseId ? { responseId } : {}),

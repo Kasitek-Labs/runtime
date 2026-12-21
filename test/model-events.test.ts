@@ -154,6 +154,33 @@ describe("first-class model call events", () => {
     });
   });
 
+  it("marks unavailable usage and cost explicitly when the provider omits usage", async () => {
+    const events: RunEvent[] = [];
+    await createAgentRuntime({
+      model: {
+        id: "usage-missing",
+        async generate() {
+          return {
+            content: "ok",
+            toolCalls: [],
+            finishReason: "stop",
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, usageReported: false },
+          };
+        },
+      },
+    }).run(
+      { id: "usage-missing-run", instructions: "sys", model: { model: "m" } },
+      { prompt: "hi" },
+      { onEvent: (event) => events.push(event) },
+    );
+    const completed = events.find((event) => event.type === "model.completed");
+    expect(completed).toMatchObject({
+      usage: { inputTokens: null, outputTokens: null, cachedTokens: null, reasoningTokens: null },
+      costUsd: null,
+      costSource: "unavailable",
+    });
+  });
+
   it("uses provider cost when reported and marks unavailable costs explicitly", async () => {
     const providerCostEvents: RunEvent[] = [];
     await createAgentRuntime({

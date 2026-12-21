@@ -273,7 +273,7 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
       content,
       toolCalls,
       finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, usageReported: false },
     };
   }
 
@@ -306,6 +306,7 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
         totalTokens: data.usage?.total_tokens ?? inputTokens + outputTokens,
         cachedInputTokens: data.usage?.input_tokens_details?.cached_tokens,
         ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        ...(data.usage === undefined ? { usageReported: false } : {}),
       },
       ...(typeof data.model === "string" && data.model ? { servedModel: data.model } : {}),
       ...(typeof data.id === "string" && data.id ? { responseId: data.id } : {}),

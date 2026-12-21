@@ -202,6 +202,9 @@ function modelUsageSummary(usage: ModelResponse["usage"]): {
   cachedTokens: number | null;
   reasoningTokens: number | null;
 } {
+  if (usage.usageReported === false) {
+    return { inputTokens: null, outputTokens: null, cachedTokens: null, reasoningTokens: null };
+  }
   return {
     inputTokens: Number.isFinite(usage.inputTokens) ? usage.inputTokens : null,
     outputTokens: Number.isFinite(usage.outputTokens) ? usage.outputTokens : null,
@@ -220,6 +223,9 @@ function modelCost(
   session: RunSession,
   usage: ModelResponse["usage"],
 ): { costUsd: number | null; costSource: "provider" | "estimated" | "unavailable" } {
+  if (usage.usageReported === false) {
+    return { costUsd: null, costSource: "unavailable" };
+  }
   if (typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd)) {
     return { costUsd: usage.costUsd, costSource: "provider" };
   }
