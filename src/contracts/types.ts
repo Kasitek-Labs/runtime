@@ -23,9 +23,39 @@ export interface ModelPricing {
   cachedInputPerMillionUsd?: number;
 }
 
+/**
+ * Versioned input-accounting methods the runtime can reproduce exactly.
+ *
+ * `nexus-v1` matches the KasiTek Cloud gateway estimate: over the normalized
+ * `{ messages, tools }` wire request, `ceil(serializedBytes / 4)`, with a
+ * minimum of 1. The runtime only claims parity when the provider is managed by
+ * a gateway advertising this accounting.
+ */
+export type InputAccounting = "nexus-v1";
+
+export const INPUT_ACCOUNTING_VERSIONS: readonly InputAccounting[] = ["nexus-v1"];
+
+/** Serialized bytes per estimated input token for `nexus-v1` accounting. */
+export const NEXUS_V1_BYTES_PER_TOKEN = 4;
+
+/**
+ * Optional, versioned inference limits. Unknown limits stay absent; a present
+ * value is a hard ceiling. The runtime never infers a larger gateway cap from a
+ * larger model window.
+ */
 export interface ModelCapabilities {
   contextWindow?: number;
   maxOutputTokens?: number;
+  /** Hard cap the gateway enforces on estimated input tokens. */
+  maxInputTokens?: number;
+  /** Hard cap on serialized request body bytes. */
+  maxRequestBytes?: number;
+  /** Hard cap on the number of `tools` entries the gateway accepts. */
+  maxTools?: number;
+  /** Hard cap on the number of `messages` entries the gateway accepts. */
+  maxMessages?: number;
+  /** Versioned accounting the gateway uses to estimate input tokens. */
+  inputAccounting?: InputAccounting;
   supportsTools?: boolean;
   supportsParallelToolCalls?: boolean;
   supportsStructuredOutput?: boolean;
@@ -96,6 +126,11 @@ export interface ContextPolicy {
   /** Cheap maintenance starts here. Default 0.50 of usable. */
   maintenanceAtRatio?: number;
   hardCapRatio?: number; // default 0.95 of usable
+  /**
+   * @deprecated Since 0.1.0; scheduled for removal in 1.0.0.
+   * The per-call request planner replaces post-compaction targets; the value
+   * is still applied to the legacy compaction path.
+   */
   postCompactTargetRatio?: number; // default 0.55 of usable
   reserveOutputTokens?: number | "auto";
   /**
@@ -109,6 +144,24 @@ export interface ContextPolicy {
   keepRecentTokens?: number;
   summaryMaxTokens?: number;
   toolOutputMaxTokens?: number;
+  /**
+   * Soft share of the hard input limit reserved for optional content
+   * (schemas beyond the essential set, memory, retrieval). Unused allocation
+   * flows back to other components. Never lowers the hard limit. Default 0.85.
+   */
+  softTargetRatio?: number;
+  /** Keep this many bytes of headroom below byte ceilings. Default 0. */
+  byteSafetyMargin?: number;
+  /**
+   * `per-call` (default) plans each model call against every known route
+   * limit. `legacy` keeps the pre-planner compaction-only behavior. The
+   * compatibility toggle never disables the hard request boundary.
+   */
+  requestPlanning?: "per-call" | "legacy";
+  /** Parse structured `INPUT_TOO_LARGE` rejections and rebuild once, smaller. Default true. */
+  recovery?: boolean;
+  /** Maximum smaller rebuilds after a confirmed size rejection. Default 1. */
+  maxRecoveryAttempts?: number;
   summarizer?: (
     messages: readonly Message[],
     context: CompactionSummarizerContext,
@@ -335,6 +388,16 @@ export interface ModelConfig {
   temperature?: number;
   maxOutputTokens?: number;
   contextWindow?: number;
+  /**
+   * Managed limits for the actual connection in front of this model. When
+   * present they override provider capability values.
+   */
+  maxInputTokens?: number;
+  maxRequestBytes?: number;
+  maxTools?: number;
+  maxMessages?: number;
+  /** Versioned input accounting the managed gateway applies. */
+  inputAccounting?: InputAccounting;
   cachedContent?: string;
   capabilities?: ModelCapabilities;
   pricing?: ModelPricing;

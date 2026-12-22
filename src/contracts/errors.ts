@@ -133,6 +133,31 @@ export class ResumeStateError extends RuntimeError {
   }
 }
 
+/**
+ * Required content (instructions, current task, required tool pairs) cannot
+ * fit inside every known route limit even after safe projection and bounded
+ * recovery. The request is never dispatched.
+ */
+export class ContextBudgetExceededError extends RuntimeError {
+  constructor(
+    message: string,
+    details: {
+      limit?: number;
+      estimatedInputTokens: number;
+      toolTokens?: number;
+      maxRequestBytes?: number;
+      requestBytes?: number;
+      requiredTools?: readonly string[];
+      recovery?: string;
+    },
+  ) {
+    super("CONTEXT_BUDGET_EXCEEDED", message, {
+      retryable: false,
+      details: { ...details },
+    });
+  }
+}
+
 
 /**
  * Registry of every error code the runtime can emit.
@@ -155,6 +180,7 @@ export const ERROR_CODE_REGISTRY = {
   APPROVAL_SUSPENDED: { retryable: false, description: "Run suspended waiting for human approval", since: "0.1.0" },
   BUDGET_EXCEEDED: { retryable: false, description: "Run exceeded its cost/token/time budget", since: "0.1.0" },
   CONTEXT_WINDOW_EXCEEDED: { retryable: true, description: "Context exceeded the model's window", since: "0.1.0" },
+  CONTEXT_BUDGET_EXCEEDED: { retryable: false, description: "Required request content cannot fit every known route limit", since: "0.1.0" },
   HANDOFF_LOOP: { retryable: false, description: "Agents handed off in a loop", since: "0.1.0" },
   HANDOFF_REQUESTED: { retryable: false, description: "Agent requested a handoff to another agent", since: "0.1.0" },
   INVALID_STATE_TRANSITION: { retryable: false, description: "Illegal run-state transition attempted", since: "0.1.0" },

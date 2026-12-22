@@ -3,10 +3,12 @@ import {
   TerminalRunError,
   type JsonObject,
   type Message,
+  type ModelCapabilities,
   type ModelGenerateOptions,
   type ModelProviderPort,
   type ModelRequest,
   type ModelResponse,
+  type PreparedModelRequest,
   type ToolCallRequest,
 } from "../../contracts/index.js";
 import { parseDsmlToolCalls } from "../../contracts/dsml.js";
@@ -178,6 +180,8 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
   private readonly maxTokensField: "max_tokens" | "max_completion_tokens";
   private readonly headers: Record<string, string>;
   private readonly fetchFn: typeof fetch;
+  /** Optional route limits advertised by the managed gateway for this adapter. */
+  readonly capabilities?: ModelCapabilities;
 
   constructor(options: OpenAICompatibleFetchOptions) {
     if (!options.apiKey && !options.apiKeyOptional) {
@@ -207,11 +211,20 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
     return `${base}${base.includes("?") ? "&" : "?"}${qs}`;
   }
 
-  async generate(
+  /**
+   * Side-effect-free construction of the exact outbound body. `generate` sends
+   * this same serialization, so a runtime measurement of the prepared payload
+   * matches what the gateway receives.
+   */
+  prepareRequest(
     request: ModelRequest,
     options?: ModelGenerateOptions,
-  ): Promise<ModelResponse> {
+  ): PreparedModelRequest {
     const streaming = typeof options?.onDelta === "function";
+    return { body: JSON.stringify(this.buildBody(request, streaming)) };
+  }
+
+  private buildBody(request: ModelRequest, streaming: boolean): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model: request.model,
       messages: toWireMessages(request.systemInstructions, request.messages),
@@ -245,6 +258,15 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
     if (request.maxOutputTokens !== undefined) {
       body[this.maxTokensField] = request.maxOutputTokens;
     }
+    return body;
+  }
+
+  async generate(
+    request: ModelRequest,
+    options?: ModelGenerateOptions,
+  ): Promise<ModelResponse> {
+    const streaming = typeof options?.onDelta === "function";
+    const prepared = this.prepareRequest(request, options);
 
     const reqHeaders: Record<string, string> = {
       "content-type": "application/json",
@@ -259,7 +281,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
       response = await this.fetchFn(this.buildUrl(), {
         method: "POST",
         headers: reqHeaders,
-        body: JSON.stringify(body),
+        body: prepared.body,
         signal: options?.signal,
       });
     } catch (err) {
@@ -279,7 +301,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
       }
       throw new TerminalRunError(
         `Model provider returned HTTP ${response.status}: ${errText.slice(0, 500)}`,
-        { status: response.status },
+        { status: response.status, body: errText.slice(0, 2_000) },
       );
     }
 
@@ -323,7 +345,6 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
 
     return this.consumeSseStream(response.body, options);
   }
-
   private async consumeSseStream(
     body: ReadableStream<Uint8Array>,
     options: ModelGenerateOptions,

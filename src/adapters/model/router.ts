@@ -1,9 +1,11 @@
 import {
   TerminalRunError,
+  type ModelCapabilities,
   type ModelGenerateOptions,
   type ModelProviderPort,
   type ModelRequest,
   type ModelResponse,
+  type PreparedModelRequest,
 } from "../../contracts/index.js";
 import {
   createProviderModelAdapter,
@@ -59,10 +61,11 @@ export class MultiProviderModelAdapter implements ModelProviderPort {
     return [...this.adapters.keys()];
   }
 
-  async generate(
-    request: ModelRequest,
-    options?: ModelGenerateOptions,
-  ): Promise<ModelResponse> {
+  private resolveRoute(request: Pick<ModelRequest, "provider" | "model">): {
+    providerId: string;
+    resolvedModel: string;
+    adapter: ModelProviderPort;
+  } {
     let providerId = request.provider;
     let resolvedModel = request.model;
 
@@ -92,7 +95,36 @@ export class MultiProviderModelAdapter implements ModelProviderPort {
         { provider: providerId, available: this.listProviders() },
       );
     }
+    return { providerId, resolvedModel, adapter };
+  }
 
+  /** Capabilities of the provider actually selected for this request. */
+  capabilitiesFor(request: Pick<ModelRequest, "provider" | "model">): ModelCapabilities | undefined {
+    try {
+      return this.resolveRoute(request).adapter.capabilities;
+    } catch {
+      return undefined;
+    }
+  }
+
+  prepareRequest(
+    request: ModelRequest,
+    options?: ModelGenerateOptions,
+  ): PreparedModelRequest {
+    const { providerId, resolvedModel, adapter } = this.resolveRoute(request);
+    const prepared = adapter.prepareRequest?.(
+      { ...request, provider: providerId, model: resolvedModel },
+      options,
+    );
+    if (prepared) return prepared;
+    return { body: JSON.stringify({ ...request, provider: providerId, model: resolvedModel }) };
+  }
+
+  async generate(
+    request: ModelRequest,
+    options?: ModelGenerateOptions,
+  ): Promise<ModelResponse> {
+    const { providerId, resolvedModel, adapter } = this.resolveRoute(request);
     return adapter.generate(
       {
         ...request,

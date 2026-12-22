@@ -281,6 +281,13 @@ export interface ModelGenerateOptions {
   modelCallObserver?: ModelCallObserver;
 }
 
+export interface PreparedModelRequest {
+  /** Serialized request body that will be sent. */
+  body: string;
+  /** Serialized UTF-8 body size, when the adapter can measure it exactly. */
+  requestBytes?: number;
+}
+
 export interface ModelProviderPort {
   readonly id: string;
   readonly capabilities?: ModelCapabilities;
@@ -291,6 +298,14 @@ export interface ModelProviderPort {
    * emit one outer call event for the whole wrapper invocation.
    */
   readonly reportsProviderAttempts?: boolean;
+  /**
+   * Side-effect-free preparation of the exact outbound request body. The
+   * runtime measures this before dispatch and the adapter sends the same
+   * prepared payload.
+   */
+  prepareRequest?(request: ModelRequest, options?: ModelGenerateOptions): PreparedModelRequest;
+  /** Capabilities for the actual route selected for this request, if known. */
+  capabilitiesFor?(request: Pick<ModelRequest, "provider" | "model">): ModelCapabilities | undefined;
   generate(request: ModelRequest, options?: ModelGenerateOptions): Promise<ModelResponse>;
 }
 

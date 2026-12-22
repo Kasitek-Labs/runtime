@@ -1,10 +1,102 @@
 import type {
   AgentDefinition,
   ContextPolicy,
+  InputAccounting,
   Message,
   ModelCapabilities,
+  ModelConfig,
   RunLimits,
 } from "../contracts/index.js";
+
+export type ContextLimitSource =
+  | "model"
+  | "context"
+  | "legacy"
+  | "default"
+  | "none"
+  | "gateway"
+  | "request-bytes"
+  | "tool-count";
+
+/**
+ * Numeric route bounds for the actual connection in front of the selected
+ * model. When `ModelConfig` and provider capabilities disagree, the stricter
+ * (smaller) ceiling wins: a larger model window never raises a gateway cap.
+ */
+export interface ResolvedRouteLimits {
+  maxInputTokens?: number;
+  maxRequestBytes?: number;
+  maxTools?: number;
+  maxMessages?: number;
+  inputAccounting?: InputAccounting;
+  source: ContextLimitSource;
+}
+
+function positiveInt(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const n = Math.trunc(value);
+  return n > 0 ? n : undefined;
+}
+
+function strictest(...values: Array<number | undefined>): number | undefined {
+  let result: number | undefined;
+  for (const value of values) {
+    const n = positiveInt(value);
+    if (n === undefined) continue;
+    result = result === undefined ? n : Math.min(result, n);
+  }
+  return result;
+}
+
+function resolveAccounting(
+  ...values: Array<InputAccounting | undefined>
+): InputAccounting | undefined {
+  for (const value of values) {
+    if (value === "nexus-v1") return value;
+  }
+  return undefined;
+}
+
+/** Resolve hard ceilings for a model config plus provider capabilities. */
+export function resolveRouteLimits(
+  model: ModelConfig,
+  providerCapabilities?: ModelCapabilities,
+): ResolvedRouteLimits {
+  const modelCapabilities = model.capabilities;
+  const maxInputTokens = strictest(
+    model.maxInputTokens,
+    modelCapabilities?.maxInputTokens,
+    providerCapabilities?.maxInputTokens,
+  );
+  const maxRequestBytes = strictest(
+    model.maxRequestBytes,
+    modelCapabilities?.maxRequestBytes,
+    providerCapabilities?.maxRequestBytes,
+  );
+  const maxTools = strictest(
+    model.maxTools,
+    modelCapabilities?.maxTools,
+    providerCapabilities?.maxTools,
+  );
+  const maxMessages = strictest(
+    model.maxMessages,
+    modelCapabilities?.maxMessages,
+    providerCapabilities?.maxMessages,
+  );
+  const inputAccounting = resolveAccounting(
+    model.inputAccounting,
+    modelCapabilities?.inputAccounting,
+    providerCapabilities?.inputAccounting,
+  );
+  return {
+    ...(maxInputTokens !== undefined ? { maxInputTokens } : {}),
+    ...(maxRequestBytes !== undefined ? { maxRequestBytes } : {}),
+    ...(maxTools !== undefined ? { maxTools } : {}),
+    ...(maxMessages !== undefined ? { maxMessages } : {}),
+    ...(inputAccounting !== undefined ? { inputAccounting } : {}),
+    source: maxInputTokens !== undefined ? "gateway" : "none",
+  };
+}
 
 export interface ResolvedContextPolicy {
   /** The model's real window, before any cost ceiling. */
@@ -15,6 +107,19 @@ export interface ResolvedContextPolicy {
   overrideTokens?: number;
   reserveOutputTokens: number;
   usableTokens?: number;
+  /** Effective hard input-token ceiling for one model call. */
+  inputLimitTokens?: number;
+  limitSource: ContextLimitSource;
+  maxInputTokens?: number;
+  maxRequestBytes?: number;
+  maxTools?: number;
+  maxMessages?: number;
+  inputAccounting?: InputAccounting;
+  softTargetRatio: number;
+  byteSafetyMargin: number;
+  requestPlanning: "per-call" | "legacy";
+  recovery: boolean;
+  maxRecoveryAttempts: number;
   maintenanceAtTokens?: number;
   backgroundAtTokens?: number;
   compactAtTokens?: number;
@@ -48,11 +153,26 @@ export function resolveContextPolicy(
   const legacy = agent.compaction;
   const limits: RunLimits | undefined = agent.limits;
 
-  const modelWindow =
+  // Every known window can only lower the effective window. Explicit context
+  // and model config still select the intended window, but a smaller provider
+  // guarantee is a hard route ceiling.
+  const declaredWindows = [
+    modelCapabilities?.contextWindow,
+    agent.model.capabilities?.contextWindow,
+  ]
+    .map(positiveInt)
+    .filter((value): value is number => value !== undefined);
+  const baseWindow =
     context.contextWindow ??
     agent.model.contextWindow ??
     agent.model.capabilities?.contextWindow ??
     modelCapabilities?.contextWindow;
+  const modelWindow =
+    baseWindow === undefined
+      ? undefined
+      : declaredWindows.length > 0
+        ? strictest(baseWindow, ...declaredWindows)
+        : positiveInt(baseWindow);
 
   const legacyWindow =
     limits?.contextMaxTokens !== undefined && modelWindow === undefined
@@ -112,18 +232,53 @@ export function resolveContextPolicy(
     );
   }
 
-  const maxOutput = agent.model.maxOutputTokens ?? modelCapabilities?.maxOutputTokens ?? 0;
+  const maxOutput = strictest(
+    agent.model.maxOutputTokens,
+    agent.model.capabilities?.maxOutputTokens,
+    modelCapabilities?.maxOutputTokens,
+  );
+  const effectiveMaxOutput = maxOutput ?? 0;
   const reserveOutputTokens =
     typeof context.reserveOutputTokens === "number"
-      ? Math.min(context.reserveOutputTokens, Math.max(1, effectiveContextWindow - 1))
+      ? Math.min(
+          Math.max(0, context.reserveOutputTokens),
+          Math.max(1, effectiveContextWindow - 1),
+        )
       : overrideTokens !== undefined
         ? 0
         : Math.min(
-            Math.max(maxOutput, Math.floor(effectiveContextWindow * 0.1), 4096),
+            Math.max(effectiveMaxOutput, Math.floor(effectiveContextWindow * 0.1), 4096),
             Math.max(4096, Math.floor(effectiveContextWindow * 0.25)),
           );
 
-  const usableTokens = Math.max(1, effectiveContextWindow - reserveOutputTokens);
+  // Reserve output is applied once, to the model window only. Gateway and
+  // provider input caps are already input-only ceilings, so they bound the
+  // usable input directly without another reserve subtraction.
+  const windowUsableTokens = Math.max(1, effectiveContextWindow - reserveOutputTokens);
+  const route = resolveRouteLimits(agent.model, modelCapabilities);
+  const usableTokens =
+    route.maxInputTokens !== undefined
+      ? Math.min(windowUsableTokens, route.maxInputTokens)
+      : windowUsableTokens;
+  const inputLimitTokens = usableTokens;
+  const limitSource: ContextLimitSource =
+    route.maxInputTokens !== undefined && route.maxInputTokens <= windowUsableTokens
+      ? "gateway"
+      : source;
+
+  const softTargetRatio = clampRatio(context.softTargetRatio, 0.85, "softTargetRatio");
+  const byteSafetyMargin =
+    typeof context.byteSafetyMargin === "number" &&
+    Number.isFinite(context.byteSafetyMargin) &&
+    context.byteSafetyMargin > 0
+      ? Math.trunc(context.byteSafetyMargin)
+      : 0;
+  const maxRecoveryAttempts =
+    typeof context.maxRecoveryAttempts === "number" &&
+    Number.isFinite(context.maxRecoveryAttempts)
+      ? Math.max(0, Math.min(5, Math.trunc(context.maxRecoveryAttempts)))
+      : 1;
+
   const maxToolResultTokens =
     context.maxToolResultTokens ??
     Math.max(256, Math.min(12_000, Math.floor(usableTokens * 0.1)));
@@ -146,6 +301,18 @@ export function resolveContextPolicy(
     ...(overrideTokens !== undefined ? { overrideTokens } : {}),
     reserveOutputTokens,
     usableTokens,
+    inputLimitTokens,
+    limitSource,
+    ...(route.maxInputTokens !== undefined ? { maxInputTokens: route.maxInputTokens } : {}),
+    ...(route.maxRequestBytes !== undefined ? { maxRequestBytes: route.maxRequestBytes } : {}),
+    ...(route.maxTools !== undefined ? { maxTools: route.maxTools } : {}),
+    ...(route.maxMessages !== undefined ? { maxMessages: route.maxMessages } : {}),
+    ...(route.inputAccounting !== undefined ? { inputAccounting: route.inputAccounting } : {}),
+    softTargetRatio,
+    byteSafetyMargin,
+    requestPlanning: context.requestPlanning ?? "per-call",
+    recovery: context.recovery !== false,
+    maxRecoveryAttempts,
     maintenanceAtTokens: Math.floor(usableTokens * maintenanceRatio),
     backgroundAtTokens: Math.floor(usableTokens * backgroundRatio),
     compactAtTokens: Math.floor(usableTokens * compactRatio),

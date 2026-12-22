@@ -48,7 +48,13 @@ import {
   resolveContextPolicy,
   type ResolvedContextPolicy,
 } from "../context/policy.js";
-import { estimateTextTokens } from "../context/context-engine.js";
+import {
+  estimateMessageTokens,
+  estimateTextTokens,
+  estimateToolSchemaTokens,
+} from "../context/context-engine.js";
+import { accountGatewayRequest } from "../context/accounting.js";
+import { projectToolSchemaCached } from "../context/tool-projection.js";
 import { buildSteerOpId } from "./op-id.js";
 import { buildHandoffInput } from "./handoff-context.js";
 import { assertAgentCompatible, migrateRunState } from "./state.js";
@@ -320,6 +326,61 @@ export function createRunSession(params: {
       const loaded: string[] = [];
       const evicted: string[] = [];
       const batch = new Set(tools.map((tool) => tool.name));
+      const policy = session.contextPolicy;
+      const hardLimit = Math.max(
+        1,
+        Math.floor(policy.inputLimitTokens ?? policy.usableTokens ?? 32_000),
+      );
+      // Use the same soft planning target as the per-request planner so a tool
+      // reported as active is actually exposed on the next request. Leave room
+      // for the tool result that will be recorded for this call.
+      const softLimit =
+        policy.requestPlanning === "legacy"
+          ? hardLimit
+          : Math.max(1, Math.floor(hardLimit * policy.softTargetRatio));
+      const targetTokens = Math.max(1, softLimit - 256);
+      const maxToolsRoute = policy.maxTools;
+      const latestUserIndex = (() => {
+        for (let index = session.state.messages.length - 1; index >= 0; index -= 1) {
+          if (session.state.messages[index]?.role === "user") return index;
+        }
+        return 0;
+      })();
+      const protectedMessages = session.state.messages.slice(latestUserIndex);
+      const projectedSchema = (tool: ToolDefinition) =>
+        projectToolSchemaCached(tool, session.agent.model.provider ?? "default");
+      const toolSchemas = (extra?: ToolDefinition) => {
+        const definitions = [...session.toolMap.values()];
+        if (extra && !session.toolMap.has(extra.name)) definitions.push(extra);
+        return definitions
+          .map(projectedSchema)
+          .sort((left, right) => left.name.localeCompare(right.name));
+      };
+      const fitsBudget = (extra?: ToolDefinition): boolean => {
+        const schemas = toolSchemas(extra);
+        if (maxToolsRoute !== undefined && schemas.length > maxToolsRoute) return false;
+        if (policy.inputAccounting === "nexus-v1") {
+          const tokens = accountGatewayRequest({
+            systemInstructions: session.agent.instructions,
+            messages: protectedMessages,
+            tools: schemas,
+          }).estimatedInputTokens;
+          return tokens <= targetTokens;
+        }
+        const tokens =
+          estimateTextTokens(session.agent.instructions) +
+          protectedMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) +
+          estimateToolSchemaTokens(schemas);
+        return tokens <= targetTokens;
+      };
+      const evictOne = (): boolean => {
+        const victim = [...session.dynamicTools].find((name) => !batch.has(name));
+        if (!victim) return false;
+        session.dynamicTools.delete(victim);
+        session.toolMap.delete(victim);
+        evicted.push(victim);
+        return true;
+      };
       for (const tool of tools) {
         if (session.toolMap.has(tool.name)) {
           // Refresh insertion order so the least recently used dynamic tool is
@@ -334,13 +395,13 @@ export function createRunSession(params: {
         if (!authorizeTool(tool, session.identity).authorized) continue;
         assertToolDefinition(tool);
         while (session.dynamicTools.size >= maxLoadedTools) {
-          const victim = [...session.dynamicTools].find((name) => !batch.has(name));
-          if (!victim) break;
-          session.dynamicTools.delete(victim);
-          session.toolMap.delete(victim);
-          evicted.push(victim);
+          if (!evictOne()) break;
         }
         if (session.dynamicTools.size >= maxLoadedTools) continue;
+        while (!fitsBudget(tool)) {
+          if (!evictOne()) break;
+        }
+        if (!fitsBudget(tool)) continue;
         session.toolMap.set(tool.name, tool);
         session.dynamicTools.add(tool.name);
         loaded.push(tool.name);
@@ -348,7 +409,10 @@ export function createRunSession(params: {
       if (loaded.length > 0 || evicted.length > 0) {
         const names = new Set(session.state.loadedTools ?? []);
         for (const name of evicted) names.delete(name);
-        for (const name of loaded) names.add(name);
+        for (const name of loaded) {
+          names.delete(name);
+          names.add(name);
+        }
         session.state.loadedTools = [...names];
       }
       if (loaded.length > 0) {
@@ -552,13 +616,27 @@ export async function recordToolResult(
       });
       artifactRef = stored.uri ?? stored.id;
     }
+    const preserved =
+      scrubbed !== null && typeof scrubbed === "object" && !Array.isArray(scrubbed)
+        ? (scrubbed as Record<string, JsonValue>)
+        : undefined;
+    const id = preserved?.id;
+    const nextCursor = preserved?.nextCursor ?? preserved?.nextCursorToken;
+    const continuationToken = preserved?.continuationToken;
     content = {
       truncated: true,
       preview,
       originalLength: raw.length,
       originalType: typeof scrubbed,
-      note: "The result was truncated. Use a smaller limit or request fewer fields to see the rest.",
+      note: "The result was truncated. Use a smaller limit, paginate with the continuation token, or request fewer fields to see the rest.",
       ...(artifactRef !== undefined ? { artifactRef } : {}),
+      ...(typeof id === "string" || typeof id === "number" ? { id } : {}),
+      ...(typeof nextCursor === "string" || typeof nextCursor === "number"
+        ? { nextCursor }
+        : {}),
+      ...(typeof continuationToken === "string" || typeof continuationToken === "number"
+        ? { continuationToken }
+        : {}),
     };
     truncated = true;
   }
