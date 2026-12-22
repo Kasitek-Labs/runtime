@@ -79,6 +79,32 @@ Rules:
 
 Covered by `test/tool-started-events.test.ts`.
 
+## Request budget diagnostics
+
+Each real model call emits one versioned `context.budget` event after planning
+and before dispatch:
+
+```text
+context.budget   { version: 1, limit, estimatedInputTokens, toolTokens,
+                   activeTools, evictedTools, limitSource, accounting,
+                   requestBytes, maxRequestBytes, inputTokensBefore,
+                   softTargetTokens, candidateTools, evictedToolNames,
+                   evictionReasons, recovery, requiredTooLarge? }
+```
+
+- `limit` is the effective hard input-token ceiling and
+  `estimatedInputTokens` the planned estimate for this exact request, under
+  the same accounting the gateway applies (`nexus-v1` when advertised).
+- Payloads contain counts and tool names only — never prompts, raw schemas,
+  tool outputs or credentials.
+- `recovery` is `rebuilt` after a confirmed `INPUT_TOO_LARGE` rebuild,
+  `failed` when recovery was exhausted and `requiredTooLarge` marks an
+  irreducible request.
+- Existing `context.usage` and `context.compacted`/`context.maintained` events
+  are unchanged.
+
+Covered by `test/context-budget-limits.test.ts`.
+
 ## Message assembly
 
 - `message.started` carries a stable `messageId`.
