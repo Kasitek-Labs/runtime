@@ -174,14 +174,40 @@ Commonly consumed events:
 | `model.completed` | `callId`, `provider`, `requestedModel`, `servedModel`, `latencyMs`, `finishReason`, `usage { inputTokens, outputTokens, cachedTokens, reasoningTokens }`, `costUsd`, `costSource`, `retryCount`, `timestampMs` |
 | `model.failed` | `callId`, `provider`, `requestedModel`, `attempt`, `retryable`, `errorCode`, `latencyMs`, `timestampMs` |
 | `tool.requested` | `callId`, `toolName`, `arguments`, `toolSource`, optional `mcpServerName` / `mcpToolName` |
+| `tool.started` | `callId`, `toolName`, `attempt`, `timestampMs`, `toolSource`, optional `mcpServerName` / `mcpToolName` |
 | `tool.completed` | `callId`, `toolName`, `result`, `isError`, `latencyMs`, `toolSource`, optional `mcpServerName` / `mcpToolName` |
-| `tool.denied` | `toolName`, `reason`, `latencyMs`, `toolSource` |
+| `tool.denied` | `toolName`, `reason`, `toolSource`, `latencyMs` only when an invocation had started |
 | `run.waiting` | `pendingApprovals` |
 | `run.completed` | `output`, `finishReason`, `counters` |
 | `run.failed` | `code`, `message`, `counters` |
 | `run.cancelled` | `reason`, `counters` |
 
 The full union also covers step, turn, message, retry, timeout, steering, follow-up, catalog/search, session, handoff, and compaction events.
+
+### Tool execution boundary
+
+`tool.requested` only proves intent: it is emitted before authorization and
+approval. `tool.started` is the execution-start signal. It is emitted
+immediately before each real `ToolDefinition.execute` invocation, after
+authorization, approval policy, approval wait and `beforeTool` hooks have all
+cleared the call. It carries `runId`, `turn`, `callId`, `toolName`, `attempt`,
+`timestampMs` and safe provenance (`toolSource`, optional `mcpServerName` /
+`mcpToolName`); it never carries arguments, outputs or reasoning.
+
+Consumers can rely on:
+
+- A denied, unauthorized, skipped (`maxToolCalls`, steering), cache-repeated
+  or approval-waiting call never emits `tool.started`.
+- Each real invocation emits exactly one `tool.started`. Parallel calls each
+  get their own event per `callId`, even for the same tool name.
+- `attempt` starts at 1 and increments for every retry after `tool.retried`;
+  a resumed run that actually invokes the tool again starts a fresh attempt
+  sequence under the same `callId`.
+- A call replayed from a durable journal or cache produces no `tool.started`.
+- `tool.completed`/`tool.timed_out`/`tool.denied` `latencyMs` is measured from
+  the matching `tool.started`, so approval waits and retry delays are excluded.
+  When no invocation started, `latencyMs` is absent — do not fabricate a
+  duration from `tool.requested`.
 
 ## Model adapters
 

@@ -173,6 +173,24 @@ type RunEventBase =
       arguments: JsonObject;
     } & ToolEventProvenance)
   | ({
+      /**
+       * Emitted immediately before a real tool invocation, after authorization,
+       * approval and `beforeTool` hooks have cleared the call. This is the only
+       * evidence that a tool actually started; `tool.requested` only proves intent
+       * and a denied or skipped call never produces `tool.started`.
+       *
+       * `attempt` is 1 for the first invocation of `callId` and increments for
+       * each retry emitted as `tool.retried`.
+       */
+      type: "tool.started";
+      runId: string;
+      turn: number;
+      callId: string;
+      toolName: string;
+      attempt: number;
+      timestampMs: number;
+    } & ToolEventProvenance)
+  | ({
       type: "tool.denied";
       runId: string;
       turn: number;

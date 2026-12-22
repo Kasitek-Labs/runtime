@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `tool.started` execution-start event (issue #145) with `runId`, `turn`, `callId`, `toolName`, `attempt`, `timestampMs` and safe tool provenance, emitted immediately before each real tool invocation after authorization, approval and `beforeTool` hooks. Denied, skipped and approval-waiting calls never emit it; retries and resumed runs emit one event per invocation. Tool `latencyMs` is now measured from the actual invocation start.
 - First-class per-model-call events (`model.started`, `model.completed`, `model.failed`) with served model, usage, cost provenance and retry counts; tool events now include latency and MCP/subagent provenance; `ModelCallObserver` lets provider wrappers report each real upstream attempt. Missing provider usage is marked explicitly as unavailable instead of inferred.
 
 ### Changed

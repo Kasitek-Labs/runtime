@@ -26,6 +26,7 @@ message.completed
 step.completed(model)
 step.started(tools)?         // only when tools run
 tool.requested*
+tool.started*
 tool.completed* | tool.truncated* | tool.timed_out* | tool.denied* | tool.retried*
 step.completed(tools)?
 ```
@@ -40,6 +41,43 @@ Tool events include `toolSource` (`builtin`, `mcp`, or `subagent`), optional
 `mcpServerName`/`mcpToolName`, and `latencyMs` when measured. Latency and
 MCP provenance are additive optional fields on the existing tool event
 shapes.
+
+## Tool execution start
+
+`tool.requested` precedes authorization and approval, so it proves intent
+only. `tool.started` is the additive execution-start signal introduced for
+issue #145. The strategy emits it immediately before each real invocation
+for every tool whose authorization, approval policy, approval wait and
+`beforeTool` hook cleared it:
+
+```text
+tool.requested
+approval.requested?          // when the policy asks
+run.waiting?                 // run suspends; no tool.started
+approval.decided?            // on resume, before execution
+run.waiting?                 // still pending; no tool.started
+tool.started(attempt: 1)     // one per real invocation, per callId
+tool.retried(attempt: 1)?    // after a failed attempt
+tool.started(attempt: 2)?    // fresh start for the retry
+tool.timed_out* | tool.completed
+```
+
+Rules:
+
+- Exactly one `tool.started` per real invocation. Parallel calls are
+  independent, including repeated calls to the same tool name.
+- `attempt` is 1 for the first invocation of a `callId` and increments after
+  each `tool.retried`. A replay/journalled step emits no start event.
+- Denied (policy or approval), unauthorized, cache-repeated, `maxToolCalls`
+  skipped and steered-away calls emit no `tool.started` and no latency.
+- `timestampMs` is server time from `RunSource.now()`.
+- The event carries only `runId`, `turn`, `callId`, `toolName`, `attempt`,
+  `timestampMs` and tool provenance — never arguments, results or reasoning.
+- `latencyMs` on `tool.completed`/`tool.timed_out`/`tool.denied` is measured
+  from the matching `tool.started`, so approval waits and retry delays are
+  excluded from execution duration.
+
+Covered by `test/tool-started-events.test.ts`.
 
 ## Message assembly
 
