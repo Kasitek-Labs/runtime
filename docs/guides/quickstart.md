@@ -128,6 +128,8 @@ for await (const event of stream) {
     process.stdout.write(event.delta);
   } else if (event.type === "tool.requested") {
     console.log(`\n[tool] ${event.toolName}(${JSON.stringify(event.arguments)})`);
+  } else if (event.type === "tool.started") {
+    console.log(`\n[running] ${event.toolName} (attempt ${event.attempt})`);
   }
 }
 
@@ -135,6 +137,8 @@ const outcome = await stream.result;
 ```
 
 Other useful events include `run.started`, `turn.completed`, `tool.completed`, `run.waiting`, `run.completed`, `run.failed`, and `run.cancelled`. The full union is exported as `RunEvent`.
+
+`tool.requested` is emitted before authorization and approval, so it means "the model asked for this". `tool.started` is emitted immediately before the real invocation, so it is the only event that proves a tool actually ran. A denied or approval-waiting call never emits `tool.started`.
 
 ## Require approval for sensitive tools
 

@@ -36,6 +36,7 @@ import {
   createStepSignal,
   flushPendingSteers,
   markToolRequested,
+  markToolStarted,
   recordApprovalDenial,
   recordToolResult,
   setRunStatus,
@@ -608,6 +609,11 @@ async function invokeToolStep(
       let lastError: unknown;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
+          // Last signal before the real call: everything upstream (auth,
+          // approval policy, approval wait, beforeTool hook) has cleared.
+          assertNotAborted(session.signal);
+          if (toolSignal.aborted) throw toolSignal.reason ?? new Error("Tool aborted");
+          markToolStarted(session, entry.tool, entry.toolCall.callId, entry.toolCall.name, attempt);
           const execution = entry.tool.execute(structuredClone(entry.toolCall.arguments), {
             runId,
             ...(state.threadId !== undefined ? { threadId: state.threadId } : {}),

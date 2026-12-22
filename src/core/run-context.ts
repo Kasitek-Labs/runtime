@@ -468,13 +468,47 @@ export function toolProvenanceFor(tool: ToolDefinition | undefined): Required<Pi
 }
 
 export function markToolRequested(session: RunSession, callId: string): void {
-  session.toolStarts.set(callId, Date.now());
+  session.toolStarts.delete(callId);
 }
 
+/**
+ * Stamp the start of a real tool invocation and emit `tool.started`.
+ *
+ * Call sites must have cleared authorization, approval policy and approval
+ * waits already; this function is the last thing that happens before the
+ * tool's `execute` runs, so a denied, skipped or waiting call can never
+ * produce it. Retries of the same `callId` bump `attempt`.
+ */
+export function markToolStarted(
+  session: RunSession,
+  tool: ToolDefinition | undefined,
+  callId: string,
+  toolName: string,
+  attempt: number,
+): void {
+  const timestampMs = session.now();
+  session.toolStarts.set(callId, timestampMs);
+  session.emit({
+    type: "tool.started",
+    runId: session.runId,
+    turn: session.state.turn,
+    callId,
+    toolName,
+    attempt,
+    timestampMs,
+    ...toolProvenanceFor(tool),
+  });
+}
+
+/**
+ * Latency of the last real invocation: from `tool.started` to now, excluding
+ * approval waits and retry delays that happened before the invocation.
+ * Returns `undefined` when the tool never started (denied, skipped, waiting).
+ */
 export function toolLatencyMs(session: RunSession, callId: string): number | undefined {
   const startedAt = session.toolStarts.get(callId);
   if (startedAt === undefined) return undefined;
-  return Math.max(0, Date.now() - startedAt);
+  return Math.max(0, session.now() - startedAt);
 }
 
 export async function setRunStatus(session: RunSession, to: RunStatus): Promise<void> {
