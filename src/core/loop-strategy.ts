@@ -505,10 +505,40 @@ async function generateWithRetry(
       planContext?.model ?? { model: target.model, ...(target.provider !== undefined ? { provider: target.provider } : {}) },
       target,
     );
-    const modelCapabilities = providerCapabilitiesFor(session, {
+    const baseCapabilities = providerCapabilitiesFor(session, {
       ...(target.provider !== undefined ? { provider: target.provider } : {}),
       model: target.model,
     });
+    const learnedInput = session.learnedLimitTokens;
+    const learnedBytes = session.learnedMaxRequestBytes;
+    const modelCapabilities: ModelCapabilities | undefined =
+      learnedInput !== undefined || learnedBytes !== undefined
+        ? {
+            ...(baseCapabilities ?? {}),
+            ...(learnedInput !== undefined
+              ? {
+                  maxInputTokens:
+                    baseCapabilities?.maxInputTokens !== undefined
+                      ? Math.min(baseCapabilities.maxInputTokens, learnedInput)
+                      : learnedInput,
+                }
+              : {}),
+            ...(learnedBytes !== undefined
+              ? {
+                  maxRequestBytes:
+                    baseCapabilities?.maxRequestBytes !== undefined
+                      ? Math.min(baseCapabilities.maxRequestBytes, learnedBytes)
+                      : learnedBytes,
+                }
+              : {}),
+          }
+        : baseCapabilities;
+    const essentialToolNames = [
+      ...(session.agent.tools ?? [])
+        .filter((tool) => tool.source === "builtin")
+        .map((tool) => tool.name),
+      "search_tools",
+    ];
     let recovery: RecoveryPlan | undefined;
     let recoveryAttempts = 0;
     let lastPlan:
@@ -535,6 +565,10 @@ async function generateWithRetry(
 
       // Plan each real model call after model selection and reconciliation of
       // the final messages/enrichment, before any provider dispatch.
+      const requiredToolNames =
+        !recovery && session.recentlyActivatedTools.size > 0
+          ? [...session.recentlyActivatedTools]
+          : undefined;
       const plan = planContext
         ? planModelRequest({
             agent: session.agent,
@@ -543,6 +577,8 @@ async function generateWithRetry(
             instructions: currentRequest.systemInstructions,
             messages: currentRequest.messages,
             tools: currentRequest.tools,
+            essentialToolNames,
+            ...(requiredToolNames !== undefined ? { requiredToolNames } : {}),
             ...(currentRequest.toolChoice !== undefined ? { toolChoice: currentRequest.toolChoice } : {}),
             ...(currentRequest.temperature !== undefined
               ? { temperature: currentRequest.temperature }
@@ -706,6 +742,16 @@ async function generateWithRetry(
                     ),
                   )
                 : sizeRejection.maxRequestBytes ?? byteCandidate;
+            session.learnedLimitTokens =
+              session.learnedLimitTokens !== undefined
+                ? Math.min(session.learnedLimitTokens, reducedLimitTokens)
+                : reducedLimitTokens;
+            if (reducedRequestBytes !== undefined) {
+              session.learnedMaxRequestBytes =
+                session.learnedMaxRequestBytes !== undefined
+                  ? Math.min(session.learnedMaxRequestBytes, reducedRequestBytes)
+                  : reducedRequestBytes;
+            }
             recovery = {
               attempt: recoveryAttempts,
               reducedLimitTokens,
@@ -1175,6 +1221,8 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     runId,
     turn: state.turn,
   });
+  const stepAgent = step.model === agent.model ? agent : { ...agent, model: step.model };
+  const stepCapabilities = providerCapabilitiesFor(session, step.model);
   const assembled = await buildContextWithCompaction({
     runId,
     turn: state.turn,
@@ -1182,8 +1230,8 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     instructions: step.instructions,
     messages: step.messages,
     authorizedTools: session.wrapUpReason ? [] : step.tools,
-    agent,
-    modelCapabilities: model.capabilities,
+    agent: stepAgent,
+    ...(stepCapabilities !== undefined ? { modelCapabilities: stepCapabilities } : {}),
     ...(enrichment ? { enrichment } : {}),
     ...(state.compaction ? { compactionRecord: state.compaction } : {}),
     executionAdapter,
@@ -1517,6 +1565,7 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
       ),
       steerRace,
     ]);
+    session.recentlyActivatedTools.clear();
     scrubber.flush();
     if (agent.hooks?.afterModel) {
       response = await agent.hooks.afterModel(response, {

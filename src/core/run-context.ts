@@ -89,8 +89,13 @@ export interface RunSession {
   delegate?: DelegationPort;
   toolMap: Map<string, ToolDefinition>;
   dynamicTools: Set<string>;
+  /** Dynamic tools activated since the last successful model call; protected from soft-target eviction. */
+  recentlyActivatedTools: Set<string>;
   /** Catalog names loaded in a previous run; hints only, never callable until activated. */
   toolHints: Set<string>;
+  /** Stricter limits learned from confirmed 413 size rejections during this run. */
+  learnedLimitTokens?: number;
+  learnedMaxRequestBytes?: number;
   approvalDecisions: Map<string, ToolApprovalDecision>;
   toolCallCache: Map<string, JsonValue>;
   toolStarts: Map<string, number>;
@@ -298,6 +303,7 @@ export function createRunSession(params: {
     pricingKnown: Boolean(params.agent.model.pricing ?? params.model.pricing),
     toolMap: new Map(params.toolMap ?? []),
     dynamicTools: new Set(),
+    recentlyActivatedTools: new Set(),
     toolHints: new Set(
       params.resumeFromState ? [] : (params.seedLoadedTools ?? []),
     ),
@@ -409,6 +415,12 @@ export function createRunSession(params: {
         loaded.push(tool.name);
       }
       if (loaded.length > 0 || evicted.length > 0) {
+        for (const name of evicted) session.recentlyActivatedTools.delete(name);
+        for (const name of loaded) {
+          if (session.dynamicTools.has(name)) {
+            session.recentlyActivatedTools.add(name);
+          }
+        }
         const names = new Set(session.state.loadedTools ?? []);
         for (const name of evicted) names.delete(name);
         for (const name of loaded) {
@@ -491,14 +503,19 @@ export function createRunSession(params: {
 
   if (params.agent.toolCatalog?.length) {
     if (!session.toolMap.has("search_tools")) {
-      const searchTool = createToolSearchTool(params.agent.toolCatalog);
+      const searchTool = createToolSearchTool(params.agent.toolCatalog, {
+        selectionMode:
+          contextPolicy.requestPlanning === "legacy" ? "legacy" : "selective",
+      });
       session.toolMap.set(searchTool.name, searchTool);
     }
     session.emit({
       type: "tool.catalog.loaded",
       runId: session.runId,
       turn: 0,
-      tools: params.agent.toolCatalog.map((tool) => tool.name),
+      tools: params.agent.toolCatalog
+        .filter((tool) => authorizeTool(tool, session.identity).authorized)
+        .map((tool) => tool.name),
     });
     // A resumed run must preserve tools needed by in-flight work, revalidated
     // against the current catalogue, grants and budget. A new run only treats

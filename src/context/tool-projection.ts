@@ -25,13 +25,13 @@ export const SAFE_PROJECTION_ANNOTATIONS: ReadonlySet<string> = new Set([
   "$id",
   "$anchor",
   "$dynamicAnchor",
+  "title",
   "deprecated",
   "readOnly",
   "writeOnly",
   "contentMediaType",
   "contentEncoding",
   "examples",
-  "default",
   "discriminator",
   "externalDocs",
 ]);
@@ -82,11 +82,11 @@ function projectSchema(schema: unknown, depth: number): unknown {
   for (const key of Object.keys(schema).sort()) {
     const value = schema[key];
     if (value === undefined) continue;
-    if ((SAFE_PROJECTION_ANNOTATIONS.has(key) && key !== "default") || key === "title") {
+    if (SAFE_PROJECTION_ANNOTATIONS.has(key)) {
       // `title` and `examples` are annotation keywords at schema level. They
       // are skipped only here, never inside `properties`, where either name
       // may be a real argument field. `default` is a validation-adjacent
-      // value and is preserved conservatively.
+      // value and is preserved conservatively (not in SAFE_PROJECTION_ANNOTATIONS).
       continue;
     }
     if (SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value)) {

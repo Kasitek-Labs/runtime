@@ -353,4 +353,81 @@ describe("end-to-end discovery with the 16k route", () => {
       expect(names).toEqual(["search_tools"]);
     }
   });
+
+  it("does not leak unauthorized hidden tools in tool.catalog.loaded or unknown-tool errors", async () => {
+    const catalog = [
+      tool("mcp_linear__ListProjects", "List projects in Linear"),
+      tool("mcp_secret__DeleteAll", "Delete all data", { type: "object", properties: {} }, {
+        requiredGrants: ["secret:admin"],
+      }),
+    ];
+    const model = createScriptedModelAdapter([
+      { toolCalls: [{ callId: "x1", name: "mcp_secret__DeleteAll", arguments: {} }] },
+      { content: "done" },
+    ]);
+    const events: Array<{ type: string; tools?: readonly string[] }> = [];
+    const result = await createAgentRuntime({ model }).run(
+      agent({ toolCatalog: catalog }),
+      { prompt: "delete everything" },
+      { onEvent: (event) => events.push(event as { type: string; tools?: readonly string[] }) },
+    );
+    expect(result.status).toBe("Completed");
+    const loadedEvent = events.find((event) => event.type === "tool.catalog.loaded");
+    expect(loadedEvent?.tools).toEqual(["mcp_linear__ListProjects"]);
+    const toolResult = result.state.messages.find((message) => message.role === "tool");
+    expect(toolResult?.role === "tool" && JSON.stringify(toolResult.content)).toContain("Unknown tool");
+    expect(toolResult?.role === "tool" && JSON.stringify(toolResult.content)).not.toContain("exists but is not loaded");
+  });
+
+  it("activates a clear winner even when one query filler word is absent from the description", async () => {
+    const catalog = [
+      tool("mcp_linear__ListProjects", "List projects in Linear"),
+      tool("mcp_linear__ListIssues", "List issues in Linear"),
+      tool("mcp_linear__ListTeams", "List teams in Linear"),
+      tool("mcp_linear__CreateProject", "Create a project in Linear"),
+    ];
+    const ranked = rankToolCatalog(catalog, "list projects linear workspace", identity, 5);
+    expect(ranked[0]?.tool.name).toBe("mcp_linear__ListProjects");
+    expect(ranked[0]?.highConfidence).toBe(true);
+
+    let registered: string[] = [];
+    const search = createToolSearchTool(catalog);
+    const result = (await search.execute(
+      { query: "list projects linear workspace" },
+      {
+        runId: "r",
+        turn: 1,
+        callId: "c",
+        identity,
+        signal: new AbortController().signal,
+        registerTools: (tools) => {
+          registered = tools.map((entry) => entry.name);
+          return registered;
+        },
+      },
+    )) as { active: string[] };
+    expect(result.active).toEqual(["mcp_linear__ListProjects"]);
+    expect(registered).toEqual(["mcp_linear__ListProjects"]);
+  });
+
+  it("rolls back selective activation when requestPlanning is legacy while keeping hard limits", async () => {
+    const catalog = linearCatalog();
+    const model = createScriptedModelAdapter([
+      { toolCalls: [{ callId: "s1", name: "search_tools", arguments: { query: "linear" } }] },
+      { content: "done" },
+    ]);
+    const result = await createAgentRuntime({ model }).run(
+      agent({
+        toolCatalog: catalog,
+        model: { model: "scripted", maxInputTokens: 16_000, maxOutputTokens: 1_000 },
+        context: { requestPlanning: "legacy" },
+      }),
+      { prompt: "explore linear" },
+    );
+    expect(result.status).toBe("Completed");
+    // In legacy mode, broad search activates multiple matching tools within the hard budget.
+    const secondCallTools = model.calls[1]?.tools.map((entry) => entry.name) ?? [];
+    expect(secondCallTools.length).toBeGreaterThan(2);
+    expect(secondCallTools).toContain("mcp_linear__ListProjects");
+  });
 });

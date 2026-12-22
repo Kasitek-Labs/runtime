@@ -11,6 +11,8 @@ export interface ToolSearchOptions {
   defaultLimit?: number;
   maxLimit?: number;
   maxLoadedTools?: number;
+  /** Roll back selective activation independently of hard request limits. */
+  selectionMode?: "selective" | "legacy";
 }
 
 const DEFAULT_LIMIT = 8;
@@ -319,6 +321,8 @@ export function rankToolCatalog(
     const allQueryTokensInNameOrDescription = queryTerms.every(
       (term) => doc.nameSet.has(term) || doc.descriptionSet.has(term),
     );
+    const matchedTerms = queryTerms.filter((term) => doc.allSet.has(term)).length;
+    const nameMatchedTerms = queryTerms.filter((term) => doc.nameSet.has(term)).length;
     if (exactName) score += 1000;
     else if (doc.nameNormalized.startsWith(normalizedQuery)) score += 300;
     else if (normalizedQuery.length > 0 && doc.nameNormalized.includes(normalizedQuery)) score += 150;
@@ -334,6 +338,8 @@ export function rankToolCatalog(
       exactName,
       allQueryTokensInName,
       allQueryTokensInNameOrDescription,
+      matchedTerms,
+      nameMatchedTerms,
     };
   });
 
@@ -345,12 +351,19 @@ export function rankToolCatalog(
 
   return ranked.map((entry, index) => {
     const isTop = index === 0;
+    const clearGapWinner =
+      queryTerms.length >= 2 &&
+      entry.matchedTerms >= Math.max(2, queryTerms.length - 1) &&
+      entry.nameMatchedTerms >= 2 &&
+      (ranked.length === 1 || entry.score >= ranked[1]!.score * 1.15);
     const confidence =
       entry.exactName ||
       entry.allQueryTokensInName ||
-      (entry.allQueryTokensInNameOrDescription && queryTerms.length >= 2 && isTop);
+      (entry.allQueryTokensInNameOrDescription && queryTerms.length >= 2 && isTop) ||
+      (isTop && clearGapWinner);
+    const { matchedTerms: _matched, nameMatchedTerms: _nameMatched, ...rest } = entry;
     return {
-      ...entry,
+      ...rest,
       highConfidence: isTop && confidence && entry.score > 0,
     };
   });
@@ -477,7 +490,9 @@ export function createToolSearchTool(
           entry.tool.name.toLowerCase() === query.toLowerCase() ||
           normalize(entry.tool.name) === queryNormalized,
       );
+      const selectionMode = options.selectionMode ?? "selective";
       const providerOnly =
+        selectionMode !== "legacy" &&
         !exactMatch &&
         queryTerms.length === 1 &&
         buildProviderGroups(allAuthorized, queryTerms[0]!).length > 0;
@@ -517,7 +532,12 @@ export function createToolSearchTool(
       }
 
       const top = ranked[0];
-      const toActivate = top?.highConfidence ? [top.tool] : [];
+      const toActivate =
+        selectionMode === "legacy"
+          ? ranked.map((entry) => entry.tool)
+          : top?.highConfidence
+            ? [top.tool]
+            : [];
       const loaded = ctx.registerTools?.(toActivate) ?? toActivate.map((tool) => tool.name);
       const loadedNames = new Set(loaded);
       ctx.onEvent?.({

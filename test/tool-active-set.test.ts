@@ -1,3 +1,4 @@
+import { SAFE_PROJECTION_ANNOTATIONS } from "../src/context/tool-projection.js";
 import { describe, expect, it } from "vitest";
 import {
   createAgentRuntime,
@@ -372,5 +373,71 @@ describe("bounded active set and session state", () => {
     );
     const skipped = toolMessages.find((message) => message.role === "tool" && message.callId === "a2");
     expect(skipped?.role === "tool" && JSON.stringify(skipped.content)).toContain("maxToolCalls");
+  });
+
+  it("keeps recently activated and direct agent tools protected on a long 16k chat", async () => {
+    const directTool = tool(
+      "web_search",
+      "Search the web",
+      {
+        type: "object",
+        properties: { query: { type: "string" } },
+        required: ["query"],
+      },
+      { source: "builtin" },
+    );
+    const largeListProjects = tool(
+      "mcp_linear__ListProjects",
+      "List projects in Linear",
+      {
+        type: "object",
+        properties: Object.fromEntries(
+          Array.from({ length: 18 }, (_, idx) => [
+            `filter${idx}`,
+            { type: "string", description: "Optional filter value. ".repeat(12) },
+          ]),
+        ),
+      },
+    );
+    const history: Message[] = [];
+    // Push conversation history close to the 16k soft target (~13k tokens).
+    for (let index = 0; index < 26; index += 1) {
+      history.push({ id: `u${index}`, role: "user", content: `Past question ${index}: ${"context ".repeat(220)}` });
+      history.push({ id: `a${index}`, role: "assistant", content: `Past answer ${index}: ${"summary ".repeat(220)}` });
+    }
+    history.push({ id: "u_now", role: "user", content: "List my Linear projects now" });
+
+    const model = createScriptedModelAdapter([
+      searchCall("s1", "list projects linear"),
+      { toolCalls: [{ callId: "p1", name: "mcp_linear__ListProjects", arguments: {} }] },
+      { content: "Projects listed." },
+    ]);
+    const events: RunEvent[] = [];
+    const result = await createAgentRuntime({ model }).run(
+      agent({
+        tools: [directTool],
+        toolCatalog: [largeListProjects],
+        model: {
+          model: "scripted",
+          maxInputTokens: 16_000,
+          maxOutputTokens: 1_000,
+          inputAccounting: "nexus-v1",
+        },
+      }),
+      { messages: history },
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(result.status).toBe("Completed");
+    const secondTurnTools = model.calls[1]?.tools.map((entry) => entry.name) ?? [];
+    expect(secondTurnTools).toContain("web_search");
+    expect(secondTurnTools).toContain("mcp_linear__ListProjects");
+    expect(secondTurnTools).toContain("search_tools");
+    // Older history compacted rather than silently evicting the newly activated tool.
+    expect((model.calls[1]?.messages.length ?? 0)).toBeLessThan(history.length);
+  });
+
+  it("aligns SAFE_PROJECTION_ANNOTATIONS with stripped schema keywords", () => {
+    expect(SAFE_PROJECTION_ANNOTATIONS.has("title")).toBe(true);
+    expect(SAFE_PROJECTION_ANNOTATIONS.has("default")).toBe(false);
   });
 });

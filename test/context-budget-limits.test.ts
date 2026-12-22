@@ -770,4 +770,83 @@ describe("INPUT_TOO_LARGE recovery", () => {
     ).toMatchObject({ code: "INPUT_TOO_LARGE" });
     expect(parseInputTooLarge(new Error("Random failure"))).toBeUndefined();
   });
+
+  it("persists a learned 413 limit across subsequent turns of the same run", async () => {
+    const observedBudgets: number[] = [];
+    const seenTokenEstimates: number[] = [];
+    let calls = 0;
+    const model: ModelProviderPort = {
+      id: "gateway",
+      async generate(request): Promise<ModelResponse> {
+        calls += 1;
+        const est = accountGatewayRequest({
+          systemInstructions: request.systemInstructions,
+          messages: request.messages,
+          tools: request.tools,
+        }).estimatedInputTokens;
+        seenTokenEstimates.push(est);
+        if (calls === 1) {
+          throw new TerminalRunError("HTTP 413", {
+            status: 413,
+            body: JSON.stringify({
+              code: "INPUT_TOO_LARGE",
+              details: { limit: 6_000, estimated: est },
+            }),
+          });
+        }
+        if (calls === 2) {
+          return {
+            content: "",
+            toolCalls: [{ callId: "c1", name: "ping", arguments: {} }],
+            usage: { inputTokens: est, outputTokens: 5, totalTokens: est + 5 },
+            finishReason: "tool_calls",
+          };
+        }
+        return {
+          content: "done",
+          toolCalls: [],
+          usage: { inputTokens: est, outputTokens: 5, totalTokens: est + 5 },
+          finishReason: "stop",
+        };
+      },
+    };
+    const ping: ToolDefinition = {
+      name: "ping",
+      description: "Ping",
+      inputSchema: { type: "object", properties: {} },
+      execute: async () => ({ ok: true, payload: "x".repeat(20_000) }),
+    };
+    const history: Message[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      history.push({ id: `u${index}`, role: "user", content: `Q${index} ${"word ".repeat(120)}` });
+      history.push({ id: `a${index}`, role: "assistant", content: `A${index} ${"reply ".repeat(120)}` });
+    }
+    history.push({ id: "u_last", role: "user", content: "ping now" });
+
+    const events: RunEvent[] = [];
+    const result = await createAgentRuntime({ model }).run(
+      agent({
+        tools: [ping],
+        model: {
+          model: "gateway",
+          maxInputTokens: 16_000,
+          maxOutputTokens: 100,
+          inputAccounting: "nexus-v1",
+        },
+      }),
+      { messages: history },
+      {
+        onEvent: (event) => {
+          events.push(event);
+          if (event.type === "context.budget") observedBudgets.push(event.limit);
+        },
+      },
+    );
+    expect(result.status).toBe("Completed");
+    expect(calls).toBe(3);
+    // Turn 1 attempt 2 and Turn 2 both enforce the learned <= 6,000 limit.
+    expect(seenTokenEstimates[1]).toBeLessThanOrEqual(6_000);
+    expect(seenTokenEstimates[2]).toBeLessThanOrEqual(6_000);
+    expect(observedBudgets.at(-1)).toBeLessThanOrEqual(6_000);
+  });
 });
