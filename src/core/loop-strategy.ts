@@ -18,6 +18,7 @@ import {
   type PauseReason,
   type PreparedStep,
   type ToolDefinition,
+  type RunFinishReason,
   type RunOutcome,
   type StrategyExecutionContext,
   type ToolCallRequest,
@@ -97,6 +98,20 @@ function lastToolSummary(session: RunSession): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   return trimmed.length > 400 ? `${trimmed.slice(0, 397)}...` : trimmed;
+}
+
+/**
+ * Map the model's real stop reason onto the run finish reason. A provider
+ * length stop is genuine output truncation and must not be reported as a
+ * normal stop or folded into a budget wrap-up, otherwise clients cannot offer
+ * a correct, user-initiated continuation.
+ */
+function completedFinishReason(
+  response: Pick<ModelResponse, "finishReason">,
+  session: RunSession,
+): RunFinishReason {
+  if (response.finishReason === "length") return "max_tokens";
+  return session.wrapUpReason !== undefined ? "budget" : "stop";
 }
 
 function ensureFinalOutput(content: string, session?: RunSession): string {
@@ -1367,7 +1382,11 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     }
 
     if (agent.stopWhen?.({ runId, turn: state.turn, state, response })) {
-      return settleCompleted(session, ensureFinalOutput(cleanContent, session), "stop");
+      return settleCompleted(
+        session,
+        ensureFinalOutput(cleanContent, session),
+        completedFinishReason(response, session),
+      );
     }
 
     const output = agent.hooks?.onOutput
@@ -1387,7 +1406,7 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     return settleCompleted(
       session,
       ensureFinalOutput(output, session),
-      session.wrapUpReason !== undefined ? "budget" : "stop",
+      completedFinishReason(response, session),
     );
   }
 

@@ -93,6 +93,12 @@ const runtime = createAgentRuntime({
 
 `RunLimits` includes `maxTurns`, `maxToolCalls`, `maxDurationMs`, `maxInputTokens`, `maxOutputTokens`, `maxTotalTokens`, `maxCostUsd`, `maxConcurrentTools`, and `maxLoadedTools`.
 
+### Output limits and finish reasons
+
+`model.maxOutputTokens` is optional and is forwarded unchanged when set; the runtime does not add a default output limit. Adapters omit the provider field when it is absent, except protocols that require one (Anthropic), which use the model's advertised output capability.
+
+When the provider stops because it reached that limit, the model response has `finishReason: "length"`, and a completed run reports `finishReason: "max_tokens"` in both `run.completed` and the `Completed` outcome. That flag means the visible text is genuinely truncated; it is never inferred from turn, budget or token-accounting limits (those report `budget` or `limit`).
+
 ## Tool definition
 
 ```ts

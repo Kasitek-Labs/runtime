@@ -159,6 +159,7 @@ function parseToolArguments(raw: string | undefined): JsonObject {
 }
 
 function normalizeFinishReason(reason: string | null | undefined, hasToolCalls: boolean): ModelResponse["finishReason"] {
+  if (reason === "length" && hasToolCalls) throw new TerminalRunError("Model truncated a tool call");
   if (reason === "tool_calls" || hasToolCalls) return "tool_calls";
   if (reason === "length") return "length";
   if (reason === "content_filter") return "error";

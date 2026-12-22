@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-class per-model-call events (`model.started`, `model.completed`, `model.failed`) with served model, usage, cost provenance and retry counts; tool events now include latency and MCP/subagent provenance; `ModelCallObserver` lets provider wrappers report each real upstream attempt. Missing provider usage is marked explicitly as unavailable instead of inferred.
 
 ### Changed
+- Anthropic adapter no longer invents a 1024-token output ceiling; it uses an explicit request limit or the model's advertised output capability, falling back to the Anthropic preset when used directly.
+- Provider length stops are preserved as `run.completed`/`Completed` `finishReason: "max_tokens"` instead of being reported as a normal stop or budget wrap-up.
+- The Responses API streaming adapter also recognises `response.incomplete` as a length finish.
 - Public events now carry `schemaVersion` (`EVENT_SCHEMA_VERSION`, currently 1). Additive within a version; breaking shape changes bump the version.
 - Error codes are registered in `ERROR_CODE_REGISTRY` with retryable flags and a stability policy (never reused/removed within a major line).
 

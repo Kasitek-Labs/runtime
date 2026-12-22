@@ -1,5 +1,5 @@
 import { TerminalRunError, type ModelCapabilities, type ModelPricing, type ModelProviderPort } from "../../contracts/index.js";
-import { AnthropicFetchAdapter, type AnthropicFetchOptions } from "./anthropic-fetch.js";
+import { ANTHROPIC_PRESET_OUTPUT_TOKENS, AnthropicFetchAdapter, type AnthropicFetchOptions } from "./anthropic-fetch.js";
 import { GoogleGeminiFetchAdapter, type GoogleGeminiFetchOptions } from "./google-fetch.js";
 import { OpenAICompatibleFetchAdapter, type OpenAICompatibleFetchOptions } from "./openai-fetch.js";
 import { OpenAIResponsesFetchAdapter, type OpenAIResponsesFetchOptions } from "./openai-responses-fetch.js";
@@ -52,7 +52,7 @@ export const BUILTIN_MODEL_PROVIDERS: Readonly<Record<string, ModelProviderPrese
     name: "Anthropic",
     protocol: "anthropic-messages",
     defaultBaseUrl: "https://api.anthropic.com",
-    capabilities: { contextWindow: 200_000, maxOutputTokens: 8_192, supportsTools: true, supportsPromptCaching: true },
+    capabilities: { contextWindow: 200_000, maxOutputTokens: ANTHROPIC_PRESET_OUTPUT_TOKENS, supportsTools: true, supportsPromptCaching: true },
   },
   google: {
     id: "google",

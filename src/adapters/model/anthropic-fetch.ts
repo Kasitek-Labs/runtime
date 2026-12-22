@@ -23,6 +23,9 @@ export interface AnthropicFetchOptions {
   fetchImpl?: typeof fetch;
 }
 
+// Messages requires max_tokens even for direct adapter use without a preset.
+export const ANTHROPIC_PRESET_OUTPUT_TOKENS = 8_192;
+
 type AnthropicContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; source: { type: "url"; url: string } }
@@ -179,6 +182,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
       request.responseFormat
         ? `${request.systemInstructions}\n\nRespond with JSON that matches this schema:\n${JSON.stringify(request.responseFormat.schema)}`
         : request.systemInstructions;
+    const maxTokens = request.maxOutputTokens ?? (this as ModelProviderPort).capabilities?.maxOutputTokens ?? ANTHROPIC_PRESET_OUTPUT_TOKENS;
     const body: Record<string, unknown> = {
       model: request.model,
       system:
@@ -186,7 +190,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
           ? systemText
           : [{ type: "text", text: systemText, cache_control: { type: "ephemeral" } }],
       messages: toAnthropicMessages(request.messages),
-      max_tokens: request.maxOutputTokens ?? 1024,
+      max_tokens: maxTokens,
       stream: streaming,
     };
     if (request.temperature !== undefined) body.temperature = request.temperature;
