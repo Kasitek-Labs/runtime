@@ -1,4 +1,5 @@
 import {
+  ContextBudgetExceededError,
   ContextWindowExceededError,
   HandoffSignal,
   ManagedMemoryUnavailableError,
@@ -6,11 +7,14 @@ import {
   ReplayCrashError,
   RetryableOperationError,
   isTerminalStatus,
+  type AgentDefinition,
   type ExecutionStrategy,
   type LimitReason,
   type ManagedMemoryRetrievalRecord,
   type ManagedMemoryRetrievalResult,
   type ModelCallObserver,
+  type ModelCapabilities,
+  type ModelConfig,
   type ModelFallback,
   type ModelRequest,
   type ModelResponse,
@@ -26,7 +30,11 @@ import {
 import {
   buildContextWithCompaction,
   groupAtomicTurns,
+  parseInputTooLarge,
+  planModelRequest,
   resolveContextEnrichment,
+  type ModelRequestBudget,
+  type RecoveryPlan,
 } from "../context/index.js";
 import {
   assertNotAborted,
@@ -361,10 +369,70 @@ function emitModelFailed(
   });
 }
 
+function emitContextBudget(session: RunSession, budget: ModelRequestBudget): void {
+  session.emit({
+    type: "context.budget",
+    runId: session.runId,
+    turn: session.state.turn,
+    ...budget,
+  });
+}
+
+function providerCapabilitiesFor(
+  session: RunSession,
+  route: { provider?: string; model: string },
+): ModelCapabilities | undefined {
+  if (session.model.capabilitiesFor) {
+    const resolved = session.model.capabilitiesFor(route);
+    if (resolved) return resolved;
+  }
+  return session.model.capabilities;
+}
+
+function modelConfigForTarget(
+  base: ModelConfig,
+  target: { provider?: string; model: string },
+): ModelConfig {
+  const { provider: _ignored, ...rest } = base;
+  return {
+    ...rest,
+    model: target.model,
+    ...(target.provider !== undefined ? { provider: target.provider } : {}),
+  };
+}
+
+function toolPriorityForSession(session: RunSession): ReadonlyMap<string, number> {
+  const priority = new Map<string, number>();
+  for (const [index, name] of (session.state.loadedTools ?? []).entries()) {
+    priority.set(name, index + 1);
+  }
+  let hintIndex = 0;
+  for (const name of session.toolHints) {
+    hintIndex += 1;
+    if (!priority.has(name)) priority.set(name, hintIndex);
+  }
+  session.state.messages.forEach((message, index) => {
+    if (message.role === "assistant" && message.toolCalls) {
+      for (const call of message.toolCalls) {
+        priority.set(call.name, 10_000 + index);
+      }
+    } else if (message.role === "tool") {
+      priority.set(message.toolName, 10_000 + index);
+    }
+  });
+  return priority;
+}
+
+interface ModelPlanContext {
+  model: ModelConfig;
+  toolPriority?: ReadonlyMap<string, number>;
+}
+
 async function generateWithRetry(
   session: RunSession,
   request: ModelRequest,
   options: Parameters<RunSession["model"]["generate"]>[1],
+  planContext?: ModelPlanContext,
 ): Promise<ModelResponse> {
   const retry = session.agent.retry ?? session.agent.model.retry;
   const maxAttempts = Math.max(1, retry?.maxAttempts ?? 3);
@@ -433,8 +501,51 @@ async function generateWithRetry(
       ...(target.provider !== undefined ? { provider: target.provider } : { provider: undefined }),
       model: target.model,
     };
+    const effectiveModelConfig = modelConfigForTarget(
+      planContext?.model ?? { model: target.model, ...(target.provider !== undefined ? { provider: target.provider } : {}) },
+      target,
+    );
+    const baseCapabilities = providerCapabilitiesFor(session, {
+      ...(target.provider !== undefined ? { provider: target.provider } : {}),
+      model: target.model,
+    });
+    const learnedInput = session.learnedLimitTokens;
+    const learnedBytes = session.learnedMaxRequestBytes;
+    const modelCapabilities: ModelCapabilities | undefined =
+      learnedInput !== undefined || learnedBytes !== undefined
+        ? {
+            ...(baseCapabilities ?? {}),
+            ...(learnedInput !== undefined
+              ? {
+                  maxInputTokens:
+                    baseCapabilities?.maxInputTokens !== undefined
+                      ? Math.min(baseCapabilities.maxInputTokens, learnedInput)
+                      : learnedInput,
+                }
+              : {}),
+            ...(learnedBytes !== undefined
+              ? {
+                  maxRequestBytes:
+                    baseCapabilities?.maxRequestBytes !== undefined
+                      ? Math.min(baseCapabilities.maxRequestBytes, learnedBytes)
+                      : learnedBytes,
+                }
+              : {}),
+          }
+        : baseCapabilities;
+    const essentialToolNames = [
+      ...(session.agent.tools ?? [])
+        .filter((tool) => tool.source === "builtin")
+        .map((tool) => tool.name),
+      "search_tools",
+    ];
+    let recovery: RecoveryPlan | undefined;
+    let recoveryAttempts = 0;
+    let lastPlan:
+      | { limit: number; estimatedInputTokens: number; requestBytes?: number; maxRequestBytes?: number }
+      | undefined;
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= maxAttempts + recoveryAttempts; attempt += 1) {
       const timeoutMs = session.agent.model.timeoutMs;
       const timeoutSignal = timeoutMs !== undefined && timeoutMs > 0
         ? AbortSignal.timeout(timeoutMs)
@@ -451,9 +562,67 @@ async function generateWithRetry(
       const observerOptions = reportsProviderAttempts
         ? { ...(callOptions ?? {}), modelCallObserver: observer }
         : callOptions;
+
+      // Plan each real model call after model selection and reconciliation of
+      // the final messages/enrichment, before any provider dispatch.
+      const requiredToolNames =
+        !recovery && session.recentlyActivatedTools.size > 0
+          ? [...session.recentlyActivatedTools]
+          : undefined;
+      const plan = planContext
+        ? planModelRequest({
+            agent: session.agent,
+            model: effectiveModelConfig,
+            ...(modelCapabilities !== undefined ? { modelCapabilities } : {}),
+            instructions: currentRequest.systemInstructions,
+            messages: currentRequest.messages,
+            tools: currentRequest.tools,
+            essentialToolNames,
+            ...(requiredToolNames !== undefined ? { requiredToolNames } : {}),
+            ...(currentRequest.toolChoice !== undefined ? { toolChoice: currentRequest.toolChoice } : {}),
+            ...(currentRequest.temperature !== undefined
+              ? { temperature: currentRequest.temperature }
+              : {}),
+            ...(currentRequest.maxOutputTokens !== undefined
+              ? { maxOutputTokens: currentRequest.maxOutputTokens }
+              : {}),
+            ...(currentRequest.responseFormat !== undefined
+              ? { responseFormat: currentRequest.responseFormat }
+              : {}),
+            ...(currentRequest.cachedContent !== undefined
+              ? { cachedContent: currentRequest.cachedContent }
+              : {}),
+            streaming: typeof options?.onDelta === "function",
+            ...(planContext.toolPriority !== undefined
+              ? { toolPriority: planContext.toolPriority }
+              : {}),
+            ...(recovery !== undefined ? { recovery } : {}),
+            ...(session.model.prepareRequest !== undefined
+              ? {
+                  prepareRequest: (candidate: ModelRequest) =>
+                    session.model.prepareRequest?.(candidate, options),
+                }
+              : {}),
+            onBudget: (budget) => emitContextBudget(session, budget),
+          })
+        : undefined;
+      const plannedRequest = plan?.request ?? currentRequest;
+      if (plan) {
+        lastPlan = {
+          limit: plan.estimate.limit,
+          estimatedInputTokens: plan.estimate.estimatedInputTokens,
+          ...(plan.estimate.requestBytes !== undefined
+            ? { requestBytes: plan.estimate.requestBytes }
+            : {}),
+          ...(plan.estimate.maxRequestBytes !== undefined
+            ? { maxRequestBytes: plan.estimate.maxRequestBytes }
+            : {}),
+        };
+      }
+
       const callId = reportsProviderAttempts ? undefined : session.newId("mcall");
-      const provider = currentRequest.provider ?? session.agent.model.provider ?? session.model.id;
-      const requestedModel = currentRequest.model;
+      const provider = plannedRequest.provider ?? session.agent.model.provider ?? session.model.id;
+      const requestedModel = plannedRequest.model;
       const startedAt = Date.now();
       if (callId) {
         emitModelStarted(session, {
@@ -464,8 +633,42 @@ async function generateWithRetry(
           timestampMs: startedAt,
         });
       }
+      let streamed = false;
+      const guardedOptions = observerOptions
+        ? {
+            ...observerOptions,
+            ...(observerOptions.onDelta
+              ? {
+                  onDelta: (delta: Parameters<NonNullable<typeof observerOptions.onDelta>>[0]) => {
+                    streamed = true;
+                    observerOptions.onDelta?.(delta);
+                  },
+                }
+              : {}),
+            ...(observerOptions.onToolCallDelta
+              ? {
+                  onToolCallDelta: (
+                    delta: Parameters<NonNullable<typeof observerOptions.onToolCallDelta>>[0],
+                  ) => {
+                    streamed = true;
+                    observerOptions.onToolCallDelta?.(delta);
+                  },
+                }
+              : {}),
+            ...(observerOptions.onReasoningDelta
+              ? {
+                  onReasoningDelta: (
+                    delta: Parameters<NonNullable<typeof observerOptions.onReasoningDelta>>[0],
+                  ) => {
+                    streamed = true;
+                    observerOptions.onReasoningDelta?.(delta);
+                  },
+                }
+              : {}),
+          }
+        : observerOptions;
       try {
-        const response = await session.model.generate(currentRequest, observerOptions);
+        const response = await session.model.generate(plannedRequest, guardedOptions);
         if (callId) {
           emitModelCompleted(session, {
             callId,
@@ -504,6 +707,96 @@ async function generateWithRetry(
             endedAt: Date.now(),
           });
         }
+
+        const sizeRejection = aborted ? undefined : parseInputTooLarge(failure);
+        if (sizeRejection) {
+          const maxRecoveryAttempts = plan?.policy.recovery === false
+            ? 0
+            : (plan?.policy.maxRecoveryAttempts ?? 0);
+          lastError = failure;
+          if (!streamed && recoveryAttempts < maxRecoveryAttempts && plan) {
+            recoveryAttempts += 1;
+            const currentTokens = plan.estimate.estimatedInputTokens;
+            const currentBytes = plan.estimate.requestBytes;
+            const tokenCandidate = Math.min(
+              plan.estimate.limit,
+              sizeRejection.limit ?? currentTokens,
+              currentTokens - 1,
+              Math.floor(currentTokens * 0.85),
+            );
+            const reducedLimitTokens = Math.max(1, tokenCandidate);
+            const byteCap =
+              plan.estimate.maxRequestBytes ?? currentBytes ?? sizeRejection.maxRequestBytes;
+            const byteCandidate =
+              sizeRejection.maxRequestBytes ??
+              (byteCap !== undefined ? Math.floor(byteCap * 0.85) : undefined);
+            const reducedRequestBytes =
+              currentBytes !== undefined && byteCandidate !== undefined
+                ? Math.max(
+                    1,
+                    Math.min(
+                      currentBytes - 1,
+                      Math.floor(currentBytes * 0.85),
+                      sizeRejection.maxRequestBytes ?? byteCandidate,
+                      byteCap !== undefined ? byteCap : byteCandidate,
+                    ),
+                  )
+                : sizeRejection.maxRequestBytes ?? byteCandidate;
+            session.learnedLimitTokens =
+              session.learnedLimitTokens !== undefined
+                ? Math.min(session.learnedLimitTokens, reducedLimitTokens)
+                : reducedLimitTokens;
+            if (reducedRequestBytes !== undefined) {
+              session.learnedMaxRequestBytes =
+                session.learnedMaxRequestBytes !== undefined
+                  ? Math.min(session.learnedMaxRequestBytes, reducedRequestBytes)
+                  : reducedRequestBytes;
+            }
+            recovery = {
+              attempt: recoveryAttempts,
+              reducedLimitTokens,
+              ...(reducedRequestBytes !== undefined ? { reducedRequestBytes } : {}),
+              reason: "input_too_large",
+            };
+            session.emit({
+              type: "run.retried",
+              runId: session.runId,
+              turn: session.state.turn,
+              attempt,
+              delayMs: 0,
+              reason: "input_too_large",
+            });
+            continue;
+          }
+          if (plan) {
+            emitContextBudget(session, {
+              ...plan.budget,
+              recovery: "failed",
+              requiredTooLarge: true,
+            });
+          }
+          throw new ContextBudgetExceededError(
+            "Provider rejected the request as too large" +
+              (streamed ? " after streaming output had started" : "") +
+              "; no identical retry was sent",
+            {
+              ...(lastPlan ? { limit: lastPlan.limit } : {}),
+              estimatedInputTokens:
+                lastPlan?.estimatedInputTokens ?? plan?.estimate.estimatedInputTokens ?? 0,
+              ...(plan ? { toolTokens: plan.estimate.toolTokens } : {}),
+              ...(sizeRejection.maxRequestBytes !== undefined
+                ? { maxRequestBytes: sizeRejection.maxRequestBytes }
+                : lastPlan?.maxRequestBytes !== undefined
+                  ? { maxRequestBytes: lastPlan.maxRequestBytes }
+                  : {}),
+              ...(lastPlan?.requestBytes !== undefined
+                ? { requestBytes: lastPlan.requestBytes }
+                : {}),
+              recovery: "failed",
+            },
+          );
+        }
+
         if (timeoutSignal?.aborted && !options?.signal?.aborted) {
           lastError = failure;
           if (attempt >= maxAttempts) break;
@@ -523,7 +816,11 @@ async function generateWithRetry(
         if (failure instanceof SteerInterruptSignal || session.signal.aborted) throw failure;
 
         if (isContextOverflow(failure) && attempt < maxAttempts) {
-          currentRequest = { ...currentRequest, messages: shrinkMessages(currentRequest.messages) };
+          const overflowMessages = plannedRequest.messages;
+          currentRequest = {
+            ...currentRequest,
+            messages: shrinkMessages(overflowMessages),
+          };
           session.emit({
             type: "run.retried",
             runId: session.runId,
@@ -924,6 +1221,8 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     runId,
     turn: state.turn,
   });
+  const stepAgent = step.model === agent.model ? agent : { ...agent, model: step.model };
+  const stepCapabilities = providerCapabilitiesFor(session, step.model);
   const assembled = await buildContextWithCompaction({
     runId,
     turn: state.turn,
@@ -931,8 +1230,8 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     instructions: step.instructions,
     messages: step.messages,
     authorizedTools: session.wrapUpReason ? [] : step.tools,
-    agent,
-    modelCapabilities: model.capabilities,
+    agent: stepAgent,
+    ...(stepCapabilities !== undefined ? { modelCapabilities: stepCapabilities } : {}),
     ...(enrichment ? { enrichment } : {}),
     ...(state.compaction ? { compactionRecord: state.compaction } : {}),
     executionAdapter,
@@ -1226,38 +1525,47 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
         },
         async () => {
           const requestForModel = await resolveManagedRequest();
-          return generateWithRetry(session, requestForModel, {
-            signal: stepSignal,
-            onDelta: (delta) => {
-              scrubber.push(delta.delta);
+          return generateWithRetry(
+            session,
+            requestForModel,
+            {
+              signal: stepSignal,
+              onDelta: (delta) => {
+                scrubber.push(delta.delta);
+              },
+              onToolCallDelta: (delta) => {
+                session.emit({
+                  type: "tool_call.delta",
+                  runId,
+                  turn: state.turn,
+                  index: delta.index,
+                  ...(delta.callId !== undefined ? { callId: delta.callId } : {}),
+                  ...(delta.name !== undefined ? { name: delta.name } : {}),
+                  ...(delta.argumentsDelta !== undefined
+                    ? { argumentsDelta: delta.argumentsDelta }
+                    : {}),
+                });
+              },
+              onReasoningDelta: (delta) => {
+                session.emit({
+                  type: "reasoning.delta",
+                  runId,
+                  turn: state.turn,
+                  messageId: assistantMessageId,
+                  delta: session.redactor.redactString(delta.delta),
+                });
+              },
             },
-            onToolCallDelta: (delta) => {
-              session.emit({
-                type: "tool_call.delta",
-                runId,
-                turn: state.turn,
-                index: delta.index,
-                ...(delta.callId !== undefined ? { callId: delta.callId } : {}),
-                ...(delta.name !== undefined ? { name: delta.name } : {}),
-                ...(delta.argumentsDelta !== undefined
-                  ? { argumentsDelta: delta.argumentsDelta }
-                  : {}),
-              });
+            {
+              model: step.model,
+              toolPriority: toolPriorityForSession(session),
             },
-            onReasoningDelta: (delta) => {
-              session.emit({
-                type: "reasoning.delta",
-                runId,
-                turn: state.turn,
-                messageId: assistantMessageId,
-                delta: session.redactor.redactString(delta.delta),
-              });
-            },
-          });
+          );
         },
       ),
       steerRace,
     ]);
+    session.recentlyActivatedTools.clear();
     scrubber.flush();
     if (agent.hooks?.afterModel) {
       response = await agent.hooks.afterModel(response, {

@@ -13,4 +13,5 @@ export * from "./session-router.js";
 export * from "./handoff-context.js";
 export * from "./session-tree.js";
 export * from "./tool-search.js";
+export type { RankedToolMatch } from "./tool-search.js";
 export * from "./managed-memory.js";

@@ -93,6 +93,89 @@ const runtime = createAgentRuntime({
 
 `RunLimits` includes `maxTurns`, `maxToolCalls`, `maxDurationMs`, `maxInputTokens`, `maxOutputTokens`, `maxTotalTokens`, `maxCostUsd`, `maxConcurrentTools`, and `maxLoadedTools`.
 
+### Context budget and route limits
+
+Every real model call is planned against every known route limit before any
+dispatch. `ModelConfig` and provider capabilities (`adapter.capabilities`,
+`capabilitiesFor(request)`) can publish these optional, versioned fields:
+
+| Field | Meaning |
+|---|---|
+| `contextWindow` | Model window. A smaller declared window (provider or model capabilities) always wins. |
+| `maxOutputTokens` | Model output capacity used for the reserve. |
+| `maxInputTokens` | Hard cap the gateway enforces on estimated input tokens. |
+| `maxRequestBytes` | Hard cap on the serialized request body. |
+| `maxTools` | Hard cap on `tools` entries. |
+| `maxMessages` | Hard cap on `messages` entries (the wire array includes the system instructions). |
+| `inputAccounting` | `"nexus-v1"` reproduces the KasiTek Cloud gateway estimate exactly: `ceil(codeUnits(JSON.stringify({ messages, tools })) / 4)`, minimum 1, over the normalized wire messages/tools. |
+
+The stricter of `ModelConfig` and provider values wins; a larger model window
+never raises a gateway cap. Unknown values stay absent — the runtime never
+treats an unknown gateway limit as unlimited, and it does not invent a larger
+one. Daily quotas and run spending limits stay separate (`RunLimits`,
+`CommercialBudget`).
+
+`ContextPolicy` adds `softTargetRatio` (default 0.85), `byteSafetyMargin`,
+`requestPlanning` (`"per-call"` default or `"legacy"`), `recovery` (default
+`true`), and `maxRecoveryAttempts` (default 1). Each model call gets a
+`context.budget` diagnostic event:
+
+```ts
+{
+  type: "context.budget",
+  version: 1,
+  runId, turn,
+  limit: 16000,                 // effective hard input-token limit
+  estimatedInputTokens: 15970,
+  toolTokens: 1235,
+  activeTools: 2,
+  evictedTools: 6,
+  limitSource: "gateway",       // "model" | "context" | "legacy" | "default" | "gateway" | ...
+  accounting: "nexus-v1",
+  requestBytes: 64000,
+  maxRequestBytes: 262144,
+  inputTokensBefore: 15970,
+  softTargetTokens: 13600,
+  candidateTools: 8,
+  evictedToolNames: ["mcp_linear__ListIssues"],
+  evictionReasons: ["token-budget"],
+  recovery: "none"
+}
+```
+
+Payloads are counts and names only — never prompts, raw schemas, tool outputs
+or credentials. When required content cannot fit, the request is never sent:
+the run fails with `CONTEXT_BUDGET_EXCEEDED` and the diagnostic sets
+`requiredTooLarge: true`. A confirmed `INPUT_TOO_LARGE` rejection (structured
+code or HTTP 413) triggers at most one smaller rebuild before any streamed
+output and never resends an identical body.
+
+The planner (`planModelRequest`), accounting (`accountGatewayRequest`,
+`estimateGatewayTokens`, `measureRequestBytes`), projection
+(`projectToolSchema`, `toolSchemaDigest`) and ranking (`rankToolCatalog`) are
+exported for hosts that build requests themselves.
+
+### Tool discovery and the active set
+
+`toolCatalog` tools are discoverable through `search_tools`
+(`createToolSearchTool`). Discovery and activation are separate:
+
+- Candidates are ranked with deterministic BM25 over names, actions,
+  descriptions and argument names (camelCase, PascalCase, acronym and
+  snake_case aware). Only authorized tools enter the corpus.
+- A provider-only query (`"linear"`) returns compact integration groups and
+  loads no schemas.
+- A specific query (`"list projects linear workspace"`) or an exact tool name
+  activates the top high-confidence match only. Every other candidate reports
+  a `skippedDetails` reason.
+- The next request exposes exactly the active set. `maxLoadedTools` remains a
+  session guard and the request planner additionally budgets schema cost.
+- A schema reported as active fits the same soft target the next request will
+  use, so it is not promised and then evicted.
+- Execution, approvals, validation and policy always use the original schema;
+  only `title`, `examples` and similar annotations are removed from the
+  model-facing projection.
+
 ### Output limits and finish reasons
 
 `model.maxOutputTokens` is optional and is forwarded unchanged when set; the runtime does not add a default output limit. Adapters omit the provider field when it is absent, except protocols that require one (Anthropic), which use the model's advertised output capability.
@@ -221,7 +304,7 @@ Consumers can rely on:
 | `createMultiProviderModelAdapter({ providers, ... })` | Route requests across providers by `model.provider`. |
 | `createScriptedModelAdapter(turns)` | Deterministic tests and offline examples. |
 
-`listModelProviderPresets()` and `getModelProviderPreset(id)` expose the built-in catalog. A `ModelProviderPort` is any object with `generate(request, options)` (and optional `id`, `capabilities`, `pricing`), so custom providers can be plugged in directly.
+`listModelProviderPresets()` and `getModelProviderPreset(id)` expose the built-in catalog. A `ModelProviderPort` is any object with `generate(request, options)` (and optional `id`, `capabilities`, `pricing`), so custom providers can be plugged in directly. Adapters that support exact planning may also provide `prepareRequest(request, options)` (side-effect-free serialization of the outbound body) and `capabilitiesFor({ provider, model })` (route limits for the selected provider, used by `MultiProviderModelAdapter`).
 
 ## Execution adapters
 

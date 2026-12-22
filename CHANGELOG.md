@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `tool.started` execution-start event (issue #145) with `runId`, `turn`, `callId`, `toolName`, `attempt`, `timestampMs` and safe tool provenance, emitted immediately before each real tool invocation after authorization, approval and `beforeTool` hooks. Denied, skipped and approval-waiting calls never emit it; retries and resumed runs emit one event per invocation. Tool `latencyMs` is now measured from the actual invocation start.
+- Per-model-call request planning against every known route limit: `ModelConfig`/`ModelCapabilities` gain `maxInputTokens`, `maxRequestBytes`, `maxTools`, `maxMessages` and versioned `inputAccounting: "nexus-v1"` (exact KasiTek Cloud parity). The stricter of model config and provider capabilities wins; a larger model window never raises a gateway cap.
+- `context.budget` diagnostic event (version 1) with numeric `limit`, `estimatedInputTokens`, `toolTokens`, `activeTools`, `evictedTools`, limit source, accounting, request bytes, candidate/evicted names and reasons. Payloads carry counts only.
+- `ContextBudgetExceededError` (`CONTEXT_BUDGET_EXCEEDED`) when required content cannot fit; the request is never dispatched. Confirmed `INPUT_TOO_LARGE` rejections rebuild at most once, smaller, before any streamed output.
+- Deterministic BM25 tool discovery (`rankToolCatalog`) that separates authorized candidates from the active set: compact provider groups for broad queries, exact/high-confidence activation only, and discovered/active/skipped reasons.
+- Model-facing schema projection (`projectToolSchema`, `toolSchemaDigest`, versioned cache) that removes only safe annotations; execution, approvals and validation keep the original schema.
 - First-class per-model-call events (`model.started`, `model.completed`, `model.failed`) with served model, usage, cost provenance and retry counts; tool events now include latency and MCP/subagent provenance; `ModelCallObserver` lets provider wrappers report each real upstream attempt. Missing provider usage is marked explicitly as unavailable instead of inferred.
 
 ### Changed

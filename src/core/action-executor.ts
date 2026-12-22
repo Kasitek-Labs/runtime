@@ -97,7 +97,11 @@ function preflightAction(
   }
 
   if (!tool) {
-    const inCatalog = session.agent.toolCatalog?.some((candidate) => candidate.name === toolCall.name);
+    const inCatalog = session.agent.toolCatalog?.some(
+      (candidate) =>
+        candidate.name === toolCall.name &&
+        authorizeTool(candidate, identity).authorized,
+    );
     return {
       kind: "immediate_error",
       toolCall,

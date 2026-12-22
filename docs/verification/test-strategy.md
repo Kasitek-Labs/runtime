@@ -14,4 +14,6 @@ A change is complete when its contract, tests, documentation and known limitatio
 ## Repository checks
 `pnpm verify` runs `pnpm check:boundaries`, `pnpm typecheck`, `pnpm build`, `pnpm test` (26 Vitest files covering coordinator/streaming, lifecycle/policy, context budgets/compaction, managed memory, adapters, replay/approvals, multi-agent sessions, telemetry/redaction and boundaries), `pnpm verify:examples` (streaming, tools-and-approvals, multi-agent), `pnpm verify:create` (template scaffold) and `pnpm pack:verify` (packed tarball consumed outside the workspace).
 
+[Context budget acceptance gates and replay instructions](context-budget.md)
+
 [Documentation index](../README.md)

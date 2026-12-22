@@ -48,7 +48,13 @@ import {
   resolveContextPolicy,
   type ResolvedContextPolicy,
 } from "../context/policy.js";
-import { estimateTextTokens } from "../context/context-engine.js";
+import {
+  estimateMessageTokens,
+  estimateTextTokens,
+  estimateToolSchemaTokens,
+} from "../context/context-engine.js";
+import { accountGatewayRequest } from "../context/accounting.js";
+import { projectToolSchemaCached } from "../context/tool-projection.js";
 import { buildSteerOpId } from "./op-id.js";
 import { buildHandoffInput } from "./handoff-context.js";
 import { assertAgentCompatible, migrateRunState } from "./state.js";
@@ -83,6 +89,13 @@ export interface RunSession {
   delegate?: DelegationPort;
   toolMap: Map<string, ToolDefinition>;
   dynamicTools: Set<string>;
+  /** Dynamic tools activated since the last successful model call; protected from soft-target eviction. */
+  recentlyActivatedTools: Set<string>;
+  /** Catalog names loaded in a previous run; hints only, never callable until activated. */
+  toolHints: Set<string>;
+  /** Stricter limits learned from confirmed 413 size rejections during this run. */
+  learnedLimitTokens?: number;
+  learnedMaxRequestBytes?: number;
   approvalDecisions: Map<string, ToolApprovalDecision>;
   toolCallCache: Map<string, JsonValue>;
   toolStarts: Map<string, number>;
@@ -257,9 +270,6 @@ export function createRunSession(params: {
     if (params.seedCompaction) {
       state.compaction = structuredClone(params.seedCompaction);
     }
-    if (params.seedLoadedTools && params.seedLoadedTools.length > 0) {
-      state.loadedTools = [...new Set(params.seedLoadedTools)];
-    }
     if (params.seedApprovalDecisions) {
       state.approvalDecisions = structuredClone(params.seedApprovalDecisions);
     }
@@ -293,6 +303,10 @@ export function createRunSession(params: {
     pricingKnown: Boolean(params.agent.model.pricing ?? params.model.pricing),
     toolMap: new Map(params.toolMap ?? []),
     dynamicTools: new Set(),
+    recentlyActivatedTools: new Set(),
+    toolHints: new Set(
+      params.resumeFromState ? [] : (params.seedLoadedTools ?? []),
+    ),
     approvalDecisions: new Map(Object.entries(state.approvalDecisions ?? {})),
     toolCallCache: new Map(),
     toolStarts: new Map(),
@@ -320,6 +334,61 @@ export function createRunSession(params: {
       const loaded: string[] = [];
       const evicted: string[] = [];
       const batch = new Set(tools.map((tool) => tool.name));
+      const policy = session.contextPolicy;
+      const hardLimit = Math.max(
+        1,
+        Math.floor(policy.inputLimitTokens ?? policy.usableTokens ?? 32_000),
+      );
+      // Use the same soft planning target as the per-request planner so a tool
+      // reported as active is actually exposed on the next request. Leave room
+      // for the tool result that will be recorded for this call.
+      const softLimit =
+        policy.requestPlanning === "legacy"
+          ? hardLimit
+          : Math.max(1, Math.floor(hardLimit * policy.softTargetRatio));
+      const targetTokens = Math.max(1, softLimit - 256);
+      const maxToolsRoute = policy.maxTools;
+      const latestUserIndex = (() => {
+        for (let index = session.state.messages.length - 1; index >= 0; index -= 1) {
+          if (session.state.messages[index]?.role === "user") return index;
+        }
+        return 0;
+      })();
+      const protectedMessages = session.state.messages.slice(latestUserIndex);
+      const projectedSchema = (tool: ToolDefinition) =>
+        projectToolSchemaCached(tool, session.agent.model.provider ?? "default");
+      const toolSchemas = (extra?: ToolDefinition) => {
+        const definitions = [...session.toolMap.values()];
+        if (extra && !session.toolMap.has(extra.name)) definitions.push(extra);
+        return definitions
+          .map(projectedSchema)
+          .sort((left, right) => left.name.localeCompare(right.name));
+      };
+      const fitsBudget = (extra?: ToolDefinition): boolean => {
+        const schemas = toolSchemas(extra);
+        if (maxToolsRoute !== undefined && schemas.length > maxToolsRoute) return false;
+        if (policy.inputAccounting === "nexus-v1") {
+          const tokens = accountGatewayRequest({
+            systemInstructions: session.agent.instructions,
+            messages: protectedMessages,
+            tools: schemas,
+          }).estimatedInputTokens;
+          return tokens <= targetTokens;
+        }
+        const tokens =
+          estimateTextTokens(session.agent.instructions) +
+          protectedMessages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) +
+          estimateToolSchemaTokens(schemas);
+        return tokens <= targetTokens;
+      };
+      const evictOne = (): boolean => {
+        const victim = [...session.dynamicTools].find((name) => !batch.has(name));
+        if (!victim) return false;
+        session.dynamicTools.delete(victim);
+        session.toolMap.delete(victim);
+        evicted.push(victim);
+        return true;
+      };
       for (const tool of tools) {
         if (session.toolMap.has(tool.name)) {
           // Refresh insertion order so the least recently used dynamic tool is
@@ -334,21 +403,30 @@ export function createRunSession(params: {
         if (!authorizeTool(tool, session.identity).authorized) continue;
         assertToolDefinition(tool);
         while (session.dynamicTools.size >= maxLoadedTools) {
-          const victim = [...session.dynamicTools].find((name) => !batch.has(name));
-          if (!victim) break;
-          session.dynamicTools.delete(victim);
-          session.toolMap.delete(victim);
-          evicted.push(victim);
+          if (!evictOne()) break;
         }
         if (session.dynamicTools.size >= maxLoadedTools) continue;
+        while (!fitsBudget(tool)) {
+          if (!evictOne()) break;
+        }
+        if (!fitsBudget(tool)) continue;
         session.toolMap.set(tool.name, tool);
         session.dynamicTools.add(tool.name);
         loaded.push(tool.name);
       }
       if (loaded.length > 0 || evicted.length > 0) {
+        for (const name of evicted) session.recentlyActivatedTools.delete(name);
+        for (const name of loaded) {
+          if (session.dynamicTools.has(name)) {
+            session.recentlyActivatedTools.add(name);
+          }
+        }
         const names = new Set(session.state.loadedTools ?? []);
         for (const name of evicted) names.delete(name);
-        for (const name of loaded) names.add(name);
+        for (const name of loaded) {
+          names.delete(name);
+          names.add(name);
+        }
         session.state.loadedTools = [...names];
       }
       if (loaded.length > 0) {
@@ -425,21 +503,33 @@ export function createRunSession(params: {
 
   if (params.agent.toolCatalog?.length) {
     if (!session.toolMap.has("search_tools")) {
-      const searchTool = createToolSearchTool(params.agent.toolCatalog);
+      const searchTool = createToolSearchTool(params.agent.toolCatalog, {
+        selectionMode:
+          contextPolicy.requestPlanning === "legacy" ? "legacy" : "selective",
+      });
       session.toolMap.set(searchTool.name, searchTool);
     }
     session.emit({
       type: "tool.catalog.loaded",
       runId: session.runId,
       turn: 0,
-      tools: params.agent.toolCatalog.map((tool) => tool.name),
+      tools: params.agent.toolCatalog
+        .filter((tool) => authorizeTool(tool, session.identity).authorized)
+        .map((tool) => tool.name),
     });
-    const previouslyLoaded = params.resumeFromState?.loadedTools ?? state.loadedTools ?? [];
+    // A resumed run must preserve tools needed by in-flight work, revalidated
+    // against the current catalogue, grants and budget. A new run only treats
+    // previously loaded names as non-callable hints; discovery must activate
+    // relevant schemas for the current task.
+    const previouslyLoaded = params.resumeFromState
+      ? (params.resumeFromState.loadedTools ?? state.loadedTools ?? [])
+      : [];
     if (previouslyLoaded.length > 0) {
       const byName = new Map(params.agent.toolCatalog.map((tool) => [tool.name, tool]));
       const tools = previouslyLoaded
         .map((name) => byName.get(name))
         .filter((tool): tool is ToolDefinition => tool !== undefined);
+      state.loadedTools = [];
       session.registerTools(tools);
     }
   }
@@ -552,13 +642,27 @@ export async function recordToolResult(
       });
       artifactRef = stored.uri ?? stored.id;
     }
+    const preserved =
+      scrubbed !== null && typeof scrubbed === "object" && !Array.isArray(scrubbed)
+        ? (scrubbed as Record<string, JsonValue>)
+        : undefined;
+    const id = preserved?.id;
+    const nextCursor = preserved?.nextCursor ?? preserved?.nextCursorToken;
+    const continuationToken = preserved?.continuationToken;
     content = {
       truncated: true,
       preview,
       originalLength: raw.length,
       originalType: typeof scrubbed,
-      note: "The result was truncated. Use a smaller limit or request fewer fields to see the rest.",
+      note: "The result was truncated. Use a smaller limit, paginate with the continuation token, or request fewer fields to see the rest.",
       ...(artifactRef !== undefined ? { artifactRef } : {}),
+      ...(typeof id === "string" || typeof id === "number" ? { id } : {}),
+      ...(typeof nextCursor === "string" || typeof nextCursor === "number"
+        ? { nextCursor }
+        : {}),
+      ...(typeof continuationToken === "string" || typeof continuationToken === "number"
+        ? { continuationToken }
+        : {}),
     };
     truncated = true;
   }

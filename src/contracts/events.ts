@@ -302,6 +302,44 @@ type RunEventBase =
       trigger: "none" | "maintenance" | "background" | "compact" | "hard_cap";
     }
   | {
+      /**
+       * Versioned per-request budget diagnostic. Payloads never contain
+       * prompts, raw schemas, tool outputs or credentials: only counts.
+       */
+      type: "context.budget";
+      version: 1;
+      runId: string;
+      turn: number;
+      /** Effective hard input-token limit applied to this request. */
+      limit: number;
+      estimatedInputTokens: number;
+      toolTokens: number;
+      /** Number of provider-facing tool schemas in this request. */
+      activeTools: number;
+      /** Number of authorized tools removed to fit. */
+      evictedTools: number;
+      limitSource?:
+        | "model"
+        | "context"
+        | "legacy"
+        | "default"
+        | "none"
+        | "gateway"
+        | "request-bytes"
+        | "tool-count";
+      accounting?: "nexus-v1" | "estimate";
+      requestBytes?: number;
+      maxRequestBytes?: number;
+      inputTokensBefore?: number;
+      softTargetTokens?: number;
+      candidateTools?: number;
+      evictedToolNames?: readonly string[];
+      evictionReasons?: readonly string[];
+      auxiliary?: boolean;
+      recovery?: "none" | "rebuilt" | "failed";
+      requiredTooLarge?: boolean;
+    }
+  | {
       type: "context.retrieval_failed";
       runId: string;
       turn: number;
