@@ -14,6 +14,7 @@ New to the runtime? Start with the [quickstart](guides/quickstart.md) and the [A
 
 - [System context](architecture/context.md)
 - [Component architecture](architecture/components.md)
+- [Context budgets and scalable tool discovery — implementation plan](architecture/context-budget-implementation-plan.md)
 - [Dependency rules](architecture/dependencies.md)
 - [Concepts and contracts](architecture/concepts.md)
 - [Security and trust](architecture/security.md)
