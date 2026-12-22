@@ -50,6 +50,7 @@ interface ResponsesApiResponse {
   id?: string;
   model?: string;
   status?: string;
+  incomplete_details?: { reason?: string } | null;
   error?: { message?: string; code?: string };
   output?: ResponsesApiOutputItem[];
   output_text?: string;
@@ -248,7 +249,10 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
         const idx = ev.output_index ?? 0;
         const entry = toolAcc.get(idx);
         if (entry) entry.args += ev.delta;
-      } else if (ev.type === "response.completed" && ev.response) {
+      } else if (
+        (ev.type === "response.completed" || ev.type === "response.incomplete") &&
+        ev.response
+      ) {
         finalResp = ev.response;
       }
     });
@@ -278,6 +282,16 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
   }
 
   private parseCompletedResponse(data: ResponsesApiResponse): ModelResponse {
+    if (data.status === "incomplete") {
+      if (data.incomplete_details?.reason !== "max_output_tokens") {
+        throw new TerminalRunError("Responses API returned incomplete output", {
+          reason: data.incomplete_details?.reason ?? "unknown",
+        });
+      }
+      if (data.output?.some((item) => item.type === "function_call")) {
+        throw new TerminalRunError("Responses API truncated a tool call");
+      }
+    }
     let content = data.output_text ?? "";
     const toolCalls: ToolCallRequest[] = [];
     for (const item of data.output ?? []) {
