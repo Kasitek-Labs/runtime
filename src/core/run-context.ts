@@ -89,6 +89,8 @@ export interface RunSession {
   delegate?: DelegationPort;
   toolMap: Map<string, ToolDefinition>;
   dynamicTools: Set<string>;
+  /** Catalog names loaded in a previous run; hints only, never callable until activated. */
+  toolHints: Set<string>;
   approvalDecisions: Map<string, ToolApprovalDecision>;
   toolCallCache: Map<string, JsonValue>;
   toolStarts: Map<string, number>;
@@ -263,9 +265,6 @@ export function createRunSession(params: {
     if (params.seedCompaction) {
       state.compaction = structuredClone(params.seedCompaction);
     }
-    if (params.seedLoadedTools && params.seedLoadedTools.length > 0) {
-      state.loadedTools = [...new Set(params.seedLoadedTools)];
-    }
     if (params.seedApprovalDecisions) {
       state.approvalDecisions = structuredClone(params.seedApprovalDecisions);
     }
@@ -299,6 +298,9 @@ export function createRunSession(params: {
     pricingKnown: Boolean(params.agent.model.pricing ?? params.model.pricing),
     toolMap: new Map(params.toolMap ?? []),
     dynamicTools: new Set(),
+    toolHints: new Set(
+      params.resumeFromState ? [] : (params.seedLoadedTools ?? []),
+    ),
     approvalDecisions: new Map(Object.entries(state.approvalDecisions ?? {})),
     toolCallCache: new Map(),
     toolStarts: new Map(),
@@ -498,12 +500,19 @@ export function createRunSession(params: {
       turn: 0,
       tools: params.agent.toolCatalog.map((tool) => tool.name),
     });
-    const previouslyLoaded = params.resumeFromState?.loadedTools ?? state.loadedTools ?? [];
+    // A resumed run must preserve tools needed by in-flight work, revalidated
+    // against the current catalogue, grants and budget. A new run only treats
+    // previously loaded names as non-callable hints; discovery must activate
+    // relevant schemas for the current task.
+    const previouslyLoaded = params.resumeFromState
+      ? (params.resumeFromState.loadedTools ?? state.loadedTools ?? [])
+      : [];
     if (previouslyLoaded.length > 0) {
       const byName = new Map(params.agent.toolCatalog.map((tool) => [tool.name, tool]));
       const tools = previouslyLoaded
         .map((name) => byName.get(name))
         .filter((tool): tool is ToolDefinition => tool !== undefined);
+      state.loadedTools = [];
       session.registerTools(tools);
     }
   }

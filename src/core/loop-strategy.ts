@@ -406,6 +406,11 @@ function toolPriorityForSession(session: RunSession): ReadonlyMap<string, number
   for (const [index, name] of (session.state.loadedTools ?? []).entries()) {
     priority.set(name, index + 1);
   }
+  let hintIndex = 0;
+  for (const name of session.toolHints) {
+    hintIndex += 1;
+    if (!priority.has(name)) priority.set(name, hintIndex);
+  }
   session.state.messages.forEach((message, index) => {
     if (message.role === "assistant" && message.toolCalls) {
       for (const call of message.toolCalls) {

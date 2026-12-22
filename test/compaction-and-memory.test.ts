@@ -193,7 +193,7 @@ describe("Context compaction, MemoryPort, and KnowledgePort", () => {
     });
   });
 
-  it("seeds compaction, catalog loadedTools, and session-scoped approvalDecisions onto a new run", async () => {
+  it("seeds compaction and approval decisions while treating loadedTools as hints only", async () => {
     let catalogCalls = 0;
     const catalogTool: ToolDefinition = {
       name: "stash_add_item",
@@ -211,6 +211,11 @@ describe("Context compaction, MemoryPort, and KnowledgePort", () => {
     };
 
     const model = createScriptedModelAdapter([
+      {
+        toolCalls: [
+          { callId: "s0", name: "search_tools", arguments: { query: "stash_add_item" } },
+        ],
+      },
       {
         toolCalls: [
           { callId: "c1", name: "stash_add_item", arguments: { projectId: "d70b1ed1" } },
@@ -268,6 +273,8 @@ describe("Context compaction, MemoryPort, and KnowledgePort", () => {
     expect(String(model.calls[0]?.messages[0]?.content)).toContain(
       "[Completed earlier conversation",
     );
-    expect(model.calls[0]?.tools?.map((t) => t.name)).toContain("stash_add_item");
+    // Prior loaded names are hints only; discovery activates the tool.
+    expect(model.calls[0]?.tools?.map((t) => t.name)).toEqual(["search_tools"]);
+    expect(model.calls[1]?.tools?.map((t) => t.name)).toContain("stash_add_item");
   });
 });

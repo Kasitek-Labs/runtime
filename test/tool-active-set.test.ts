@@ -327,6 +327,28 @@ describe("bounded active set and session state", () => {
     ]);
   });
 
+  it("treats loadedTools from a previous run as hints and only activates current matches", async () => {
+    const catalog = catalogue();
+    const model = createScriptedModelAdapter([
+      searchCall("s1", "mcp_linear__ListProjects"),
+      { content: "done" },
+    ]);
+    const result = await createAgentRuntime({ model }).run(
+      agent({ toolCatalog: catalog }),
+      {
+        prompt: "List Linear projects",
+        loadedTools: ["mcp_stash__ListItems", "mcp_github__CreatePullRequest"],
+      },
+    );
+    expect(result.status).toBe("Completed");
+    expect(model.calls[0]?.tools.map((entry) => entry.name)).toEqual(["search_tools"]);
+    expect(model.calls[1]?.tools.map((entry) => entry.name).sort()).toEqual([
+      "mcp_linear__ListProjects",
+      "search_tools",
+    ]);
+    expect(result.state.loadedTools).toEqual(["mcp_linear__ListProjects"]);
+  });
+
   it("preserves pending dependencies for interrupted runs", async () => {
     const catalog = [tool("mcp_linear__ListProjects", "List projects")];
     const model = createScriptedModelAdapter([
