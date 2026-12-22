@@ -12,6 +12,8 @@ export {
   createLocalAgentSessionPort,
   createToolSearchTool,
   searchToolCatalog,
+  rankToolCatalog,
+  splitIdentifier,
   createRememberTool,
   createAskParentTool,
   createDelegateTool,
