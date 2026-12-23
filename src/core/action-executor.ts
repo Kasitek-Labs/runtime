@@ -63,7 +63,19 @@ function isFatalToolError(err: unknown): boolean {
 }
 
 type PreflightEntry =
-  | { kind: "immediate_error"; toolCall: ToolCallRequest; actionIndex: number; content: JsonValue }
+  | {
+      kind: "immediate_error";
+      toolCall: ToolCallRequest;
+      actionIndex: number;
+      content: JsonValue;
+      /**
+       * A cacheable failure is permanent for this run, so an identical retry
+       * must reuse the recorded result instead of executing again. A tool that
+       * is merely "not loaded yet" is recoverable: `search_tools` can activate
+       * it and the same call must then be allowed to run.
+       */
+      cacheable: boolean;
+    }
   | {
       kind: "ready";
       toolCall: ToolCallRequest;
@@ -106,6 +118,9 @@ function preflightAction(
       kind: "immediate_error",
       toolCall,
       actionIndex,
+      // Not loaded / not yet discovered is recoverable within the run: after
+      // `search_tools` activates the tool, the same call must execute.
+      cacheable: false,
       content: inCatalog
         ? {
             error:
@@ -145,6 +160,7 @@ function preflightAction(
       kind: "immediate_error",
       toolCall,
       actionIndex,
+      cacheable: true,
       content: { error: "Unauthorized", reason },
     };
   }
@@ -155,6 +171,7 @@ function preflightAction(
       kind: "immediate_error",
       toolCall,
       actionIndex,
+      cacheable: true,
       content: {
         error: "Invalid tool arguments",
         issues: validation.issues.map((issue) => ({ path: issue.path, message: issue.message })),
@@ -185,6 +202,7 @@ function preflightAction(
       kind: "immediate_error",
       toolCall,
       actionIndex,
+      cacheable: true,
       content: {
         error: "Tool denied by approval policy",
         reason: evaluation.reason,
@@ -977,7 +995,7 @@ export async function runActionBatch(
     if (entry.kind === "immediate_error") {
       const segRes = await runReadySegment(session, readySegment.splice(0), toolCalls);
       if (segRes.interruptedBySteer) return undefined;
-      session.toolCallCache.set(cacheKey, entry.content);
+      if (entry.cacheable) session.toolCallCache.set(cacheKey, entry.content);
       await recordToolResult(session, entry.toolCall.callId, entry.toolCall.name, entry.content, true);
       continue;
     }

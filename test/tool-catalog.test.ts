@@ -109,6 +109,40 @@ describe("tool catalog", () => {
     ).toBe(true);
   });
 
+  it("runs the same call after search_tools activates a previously unloaded tool", async () => {
+    // Regression: an "is not loaded" preflight error used to be cached by the
+    // call identity, so once the model activated the tool through search_tools
+    // the identical retry was answered "This exact call already ran" and the
+    // tool never executed. Recoverable discovery errors must not be cached.
+    let executions = 0;
+    const catalog = [
+      tool("mcp_linear__list_projects", "List projects in the Linear workspace", async () => {
+        executions += 1;
+        return { totalCount: 16, projects: [] };
+      }),
+    ];
+    const ops = { name: "mcp_linear__list_projects", arguments: {} };
+    const model = createScriptedModelAdapter([
+      { toolCalls: [{ callId: "c1", ...ops }] },
+      { toolCalls: [{ callId: "s1", name: "search_tools", arguments: { query: "list projects linear" } }] },
+      { toolCalls: [{ callId: "c2", ...ops }] },
+      { content: "You have 16 projects." },
+    ]);
+
+    const result = await createAgentRuntime({ model }).run(
+      agent({ toolCatalog: catalog }),
+      { prompt: "how many projects?" },
+    );
+
+    expect(result.status).toBe("Completed");
+    expect(executions).toBe(1);
+    expect(result.output).toContain("16 projects");
+    const repeated = (model.calls.at(-1)?.messages ?? []).filter((message) =>
+      JSON.stringify(message.content).includes("already ran"),
+    );
+    expect(repeated).toHaveLength(0);
+  });
+
   it("does not expose unauthorized catalog tools in search results", async () => {
     const catalog = [
       tool("mcp_linear__list_projects", "List projects in Linear"),
