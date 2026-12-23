@@ -1,3 +1,4 @@
+import { previewToolMessage } from "./tool-preview.js";
 import type {
   AgentDefinition,
   CompactionConfig,
@@ -233,13 +234,18 @@ function defaultSummarizeMessages(
 
 function pruneToolMessage(
   msg: Message,
-  maxToolTokens: number,
+  policy: ResolvedContextPolicy,
 ): { message: Message; pruned: boolean } {
   if (msg.role !== "tool") return { message: msg, pruned: false };
+  const maxToolTokens = policy.toolOutputMaxTokens;
   const currentTokens = messageTokens(msg);
   if (currentTokens <= maxToolTokens) return { message: msg, pruned: false };
   const raw = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content);
   const keepChars = Math.max(64, maxToolTokens * 3);
+  if (policy.conversationalToolResults && !msg.isError) {
+    const message = previewToolMessage(msg, keepChars);
+    return { message, pruned: message !== msg };
+  }
   const original =
     msg.content !== null && typeof msg.content === "object" && !Array.isArray(msg.content)
       ? (msg.content as { artifactRef?: unknown })
@@ -337,7 +343,7 @@ function applyMaintenance(params: {
     return group.map((message) => {
       const withMedia = pruneMediaAndReasoning(message);
       if (withMedia.role === "tool" && !isRetrievalTool(withMedia.toolName)) {
-        const pruned = pruneToolMessage(withMedia, params.policy.toolOutputMaxTokens);
+        const pruned = pruneToolMessage(withMedia, params.policy);
         if (pruned.pruned) prunedToolOutputs += 1;
         return pruned.message;
       }
@@ -379,7 +385,7 @@ async function applyCompaction(params: {
   const workingGroups = groups.map((group, idx) => {
     if (protectedIdx.has(idx)) return group;
     return group.map((message) => {
-      const result = pruneToolMessage(message, policy.toolOutputMaxTokens);
+      const result = pruneToolMessage(message, policy);
       if (result.pruned) prunedToolOutputs += 1;
       return result.message;
     });

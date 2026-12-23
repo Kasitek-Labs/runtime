@@ -125,6 +125,7 @@ export interface ResolvedContextPolicy {
   compactAtTokens?: number;
   hardCapTokens?: number;
   postCompactTargetTokens?: number;
+  conversationalToolResults?: boolean;
   maxToolResultTokens: number;
   keepRecentTurns: number;
   keepRecentTokens: number;
@@ -318,6 +319,7 @@ export function resolveContextPolicy(
     compactAtTokens: Math.floor(usableTokens * compactRatio),
     hardCapTokens: Math.floor(usableTokens * hardCapRatio),
     postCompactTargetTokens: Math.floor(usableTokens * targetRatio),
+    ...(agent.conversationalToolResults ? { conversationalToolResults: true } : {}),
     maxToolResultTokens,
     keepRecentTurns: context.keepRecentTurns ?? legacy?.keepRecentTurns ?? 6,
     keepRecentTokens,

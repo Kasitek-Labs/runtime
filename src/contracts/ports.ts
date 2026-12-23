@@ -157,6 +157,8 @@ export interface ArtifactStore {
 }
 
 export interface AgentDefinition {
+  /** Present plain MCP text and bounded previews to conversational models. */
+  conversationalToolResults?: boolean;
   id: string;
   name?: string;
   version?: string;

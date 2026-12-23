@@ -1,3 +1,4 @@
+import { markMcpContent } from "../../contracts/mcp-content.js";
 import {
   RetryableOperationError,
   TerminalRunError,
@@ -236,7 +237,9 @@ export class McpToolAdapter {
                 },
               );
             }
-            return res.structuredContent !== undefined ? res.structuredContent : res.content;
+            if (res.structuredContent !== undefined) return res.structuredContent;
+            markMcpContent(res.content);
+            return res.content;
           },
         };
       });

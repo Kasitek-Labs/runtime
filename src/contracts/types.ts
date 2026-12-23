@@ -449,6 +449,8 @@ export type Message =
   | {
       id?: string;
       role: "tool";
+      /** Persisted with history, separate from untrusted tool data. */
+      runtimePreview?: true;
       callId: string;
       toolName: string;
       content: JsonValue;
