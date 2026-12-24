@@ -42,6 +42,8 @@ import {
   systemRunSource,
   EVENT_SCHEMA_VERSION,
 } from "../contracts/index.js";
+import { plainMcpText } from "../contracts/mcp-content.js";
+import { previewToolMessage } from "../context/tool-preview.js";
 import { computeCostUsd, createSecretRedactor, type SecretRedactor } from "../policy/index.js";
 import { authorizeTool } from "../policy/policy-engine.js";
 import {
@@ -666,14 +668,20 @@ export async function recordToolResult(
     };
     truncated = true;
   }
-  session.state.messages.push({
+  // Events and artifacts keep the original redacted representation. Only
+  // the tool message supplied to chat history uses presentation formatting.
+  const chat = session.agent.conversationalToolResults && !isError;
+  const message: Extract<Message, { role: "tool" }> = {
     id: session.newId("tool"),
     role: "tool",
     callId,
     toolName,
-    content,
+    content: chat ? plainMcpText(result, scrubbed) ?? scrubbed : content,
     isError,
-  });
+  };
+  session.state.messages.push(chat && truncated
+    ? previewToolMessage(message, Math.floor(maxTokens * 4), artifactRef)
+    : message);
   if (truncated) {
     session.emit({
       type: "tool.truncated",

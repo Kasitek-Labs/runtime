@@ -90,8 +90,35 @@ const runtime = createAgentRuntime({
 | `sessionPolicy` | `AgentSessionPolicy` | Session/child-agent behavior. |
 | `handoffs` | `HandoffTarget[]` | Agent handoff targets. |
 | `metadata` | `JsonObject` | Host metadata. |
+| `conversationalToolResults` | `boolean` | Opt-in chat presentation: successful single-text MCP results reach the model as plain text and oversized results use bounded plain previews. Defaults to `false`; events, artifacts, structured outputs and errors keep the ordinary contract. |
 
 `RunLimits` includes `maxTurns`, `maxToolCalls`, `maxDurationMs`, `maxInputTokens`, `maxOutputTokens`, `maxTotalTokens`, `maxCostUsd`, `maxConcurrentTools`, and `maxLoadedTools`.
+
+### Conversational tool output
+
+`AgentDefinition.conversationalToolResults` (default `false`) lets a host opt a
+user-facing agent into plain-language tool results without changing the
+runtime's default contract:
+
+- A successful MCP call whose content is known by the adapter to be exactly one
+  unannotated text block reaches the model as that text string, after normal
+  redaction, instead of a serialized content array. Mixed, annotated,
+  structured, unknown and error results keep the ordinary JSON path.
+- When a result exceeds `maxToolResultTokens`, the model sees the retained
+  evidence prefixed with a single plain notice (`Only part of this result is
+  available.`). History compaction and request trimming reuse the same bounded
+  formatter, so repeated reductions never nest previews or duplicate notices.
+  `id`, cursor/continuation fields and `artifactRef` are preserved; the
+  advertised length and type diagnostics stay out of the model's text. If
+  references alone exceed the hard request budget, the planner reports a
+  budget diagnostic rather than corrupting a cursor.
+- `tool.completed` events, artifacts, caches, approvals, deduplication and
+  stored execution records keep the original redacted representation. The
+  option changes only what the model sees in chat history.
+
+Agent Server enables this for eligible user-facing conversations and leaves
+title generation, workflows, evaluations and machine output consumers on the
+default path.
 
 ### Context budget and route limits
 

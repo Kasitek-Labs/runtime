@@ -29,6 +29,7 @@ import {
   type ContextLimitSource,
   type ResolvedContextPolicy,
 } from "./policy.js";
+import { previewToolMessage } from "./tool-preview.js";
 import { projectToolSchemaCached } from "./tool-projection.js";
 
 export interface ModelRequestBudget {
@@ -168,8 +169,9 @@ function truncateToolMessageContent(content: JsonValue, keepChars: number): { co
   };
 }
 
-function truncateMessage(message: Message, keepChars: number): Message {
+function truncateMessage(message: Message, keepChars: number, chat?: boolean): Message {
   if (message.role === "tool") {
+    if (chat && !message.isError) return previewToolMessage(message, keepChars);
     const { content } = truncateToolMessageContent(message.content, keepChars);
     return { ...message, content };
   }
@@ -639,10 +641,11 @@ export function planModelRequest(params: PlanModelRequestParams): PlannedModelRe
       const raw = rawMessageText(message);
       const keepChars = Math.max(64, maxToolTokens * 3);
       if (raw.length <= keepChars) return message;
-      const { content } = truncateToolMessageContent(message.content, keepChars);
+      const reduced = truncateMessage(message, keepChars, policy.conversationalToolResults);
+      if (rawMessageText(reduced).length >= raw.length) return message;
       changed = true;
       prunedToolOutputs += 1;
-      return { ...message, content };
+      return reduced;
     });
     if (changed) diagnostics.evictionReasons.push("oversized-tool-result");
     return changed;
@@ -689,6 +692,7 @@ export function planModelRequest(params: PlanModelRequestParams): PlannedModelRe
   // 3. Last resort: reduce oversized message content so required content fits
   // the hard token and byte ceilings. Instructions and schemas are never
   // weakened; a request that still cannot fit yields a typed diagnostic.
+  const irreducible = new Set<Message>();
   for (let iteration = 0; iteration < 80; iteration += 1) {
     const schemas = activeSchemas();
     const metrics = measure(schemas, workingMessages, true);
@@ -725,7 +729,7 @@ export function planModelRequest(params: PlanModelRequestParams): PlannedModelRe
         min: lowerBoundTextChars(message),
         isCurrentTask: index === latestUserPosition,
       }))
-      .filter((entry) => entry.message.role !== "system")
+      .filter((entry) => entry.message.role !== "system" && !irreducible.has(entry.message))
       .sort((left, right) => right.tokens - left.tokens);
     const target =
       candidates.find(
@@ -734,7 +738,12 @@ export function planModelRequest(params: PlanModelRequestParams): PlannedModelRe
       ) ?? candidates.find((entry) => entry.text > entry.min && entry.text > 96);
     if (!target) break;
     const keep = Math.max(target.min, Math.floor(target.text / 2));
-    workingMessages[target.index] = truncateMessage(target.message, keep);
+    const reduced = truncateMessage(target.message, keep, policy.conversationalToolResults);
+    if (rawMessageText(reduced).length >= target.text) {
+      irreducible.add(target.message);
+      continue;
+    }
+    workingMessages[target.index] = reduced;
     truncated = true;
     diagnostics.evictionReasons.push("message-truncated");
   }

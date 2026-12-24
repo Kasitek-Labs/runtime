@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Opt-in `AgentDefinition.conversationalToolResults` chat presentation: successful single-text MCP responses reach the model as plain text and oversized results use one bounded preview formatter across recording, compaction and request trimming. Events, artifacts, caches, approvals, structured/error results and the default runtime contract are unchanged.
 - `tool.started` execution-start event (issue #145) with `runId`, `turn`, `callId`, `toolName`, `attempt`, `timestampMs` and safe tool provenance, emitted immediately before each real tool invocation after authorization, approval and `beforeTool` hooks. Denied, skipped and approval-waiting calls never emit it; retries and resumed runs emit one event per invocation. Tool `latencyMs` is now measured from the actual invocation start.
 - Per-model-call request planning against every known route limit: `ModelConfig`/`ModelCapabilities` gain `maxInputTokens`, `maxRequestBytes`, `maxTools`, `maxMessages` and versioned `inputAccounting: "nexus-v1"` (exact KasiTek Cloud parity). The stricter of model config and provider capabilities wins; a larger model window never raises a gateway cap.
 - `context.budget` diagnostic event (version 1) with numeric `limit`, `estimatedInputTokens`, `toolTokens`, `activeTools`, `evictedTools`, limit source, accounting, request bytes, candidate/evicted names and reasons. Payloads carry counts only.
