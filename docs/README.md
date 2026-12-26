@@ -33,6 +33,10 @@ New to the runtime? Start with the [quickstart](guides/quickstart.md) and the [A
 - [Benchmarks](benchmarks.md) — published baseline numbers, methodology, and the nightly regression gate
 - [Verification](verification/test-strategy.md)
 
+## Releasing
+
+- [Release process, dry run, retries and Agents vendor updates](release.md)
+
 ## Decisions
 
 - [Architecture decisions](decisions/README.md)

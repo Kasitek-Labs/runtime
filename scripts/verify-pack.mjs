@@ -5,18 +5,40 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function parseArgs(argv) {
+  const args = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--tarball") args.tarball = argv[++index];
+    else if (arg.startsWith("--tarball=")) args.tarball = arg.slice("--tarball=".length);
+    else throw new Error(`verify-pack: unknown argument: ${arg}`);
+  }
+  return args;
+}
+
+const args = parseArgs(process.argv.slice(2));
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kasitek-runtime-pack-"));
 
 try {
-  const packOut = execFileSync("pnpm", ["pack", "--pack-destination", tmpDir], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  const tgzName = fs.readdirSync(tmpDir).find((f) => f.endsWith(".tgz"));
-  if (!tgzName) {
-    throw new Error(`pnpm pack did not produce a .tgz in ${tmpDir}\n${packOut}`);
+  let tgzPath;
+  if (args.tarball) {
+    tgzPath = path.resolve(args.tarball);
+    if (!fs.existsSync(tgzPath)) {
+      throw new Error(`verify-pack: tarball not found: ${tgzPath}`);
+    }
+  } else {
+    const packOut = execFileSync("pnpm", ["pack", "--pack-destination", tmpDir], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    const tgzName = fs.readdirSync(tmpDir).find((f) => f.endsWith(".tgz"));
+    if (!tgzName) {
+      throw new Error(`pnpm pack did not produce a .tgz in ${tmpDir}\n${packOut}`);
+    }
+    tgzPath = path.join(tmpDir, tgzName);
   }
-  const tgzPath = path.join(tmpDir, tgzName);
+  const tgzName = path.basename(tgzPath);
   const consumerDir = path.join(tmpDir, "consumer");
   fs.mkdirSync(consumerDir);
   fs.writeFileSync(
@@ -26,9 +48,20 @@ try {
   execFileSync("tar", ["-xzf", tgzPath, "-C", consumerDir], { stdio: "inherit" });
 
   // Move extracted `package/` into node_modules/@kasitek/runtime
-  const nmDir = path.join(consumerDir, "node_modules", "@kasitek/runtime");
+  const nmDir = path.join(consumerDir, "node_modules", "@kasitek", "runtime");
   fs.mkdirSync(path.dirname(nmDir), { recursive: true });
   fs.renameSync(path.join(consumerDir, "package"), nmDir);
+
+  const sourcePkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  const packedPkg = JSON.parse(fs.readFileSync(path.join(nmDir, "package.json"), "utf8"));
+  if (packedPkg.name !== sourcePkg.name || packedPkg.version !== sourcePkg.version) {
+    throw new Error(
+      `Packed artifact identity mismatch: expected ${sourcePkg.name}@${sourcePkg.version}, got ${packedPkg.name}@${packedPkg.version}`,
+    );
+  }
+  if (Object.keys(packedPkg.dependencies ?? {}).length > 0) {
+    throw new Error("Packed package must have zero runtime dependencies");
+  }
 
   const checkScript = `
     import * as root from "@kasitek/runtime";
