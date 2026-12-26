@@ -7,103 +7,223 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (defaults to ref name)"
-        required: false
+        description: "Existing release tag to publish or retry (for example v0.2.0)"
+        required: true
         type: string
+      dry_run:
+        description: "Validate, build, pack and verify artifacts without publishing"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  verify:
+  prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm verify
+      - name: Resolve release tag to exact commit
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "release source ref ${GITHUB_REF} does not match tag ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          git fetch --force --tags origin
+          if ! git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null; then
+            echo "release tag ${RELEASE_TAG} does not exist; refusing to guess a source commit" >&2
+            exit 1
+          fi
+          COMMIT=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${COMMIT}" != "${GITHUB_SHA}" ]; then
+            echo "tag ${RELEASE_TAG} resolves to ${COMMIT}, not event commit ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+          git checkout --detach "${COMMIT}"
+          echo "commit=${COMMIT}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "dry_run=${DRY_RUN}" >> "${GITHUB_OUTPUT}"
+      - name: Validate tag, package versions and dated changelog
+        id: validate
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: node scripts/release-validate.mjs --tag "${RELEASE_TAG}"
+      - name: Require successful CI for the exact release commit
+        id: ci
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.resolve.outputs.commit }}
+        run: |
+          node scripts/release-ci-gate.mjs \
+            --workflow ci.yml \
+            --sha "${RELEASE_SHA}" \
+            --required-jobs verify,bun-smoke
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Set up Bun for missing-CI fallback
+        if: steps.ci.outputs.need_verify == 'true'
+        uses: oven-sh/setup-bun@v2
+      - name: Run missing required CI verification once
+        if: steps.ci.outputs.need_verify == 'true'
+        run: |
+          pnpm verify
+          bun scripts/smoke-bun.mjs
+      - name: Build, pack, checksum and verify release artifacts
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: node scripts/release-dry-run.mjs --tag "${RELEASE_TAG}" --out release-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-npm:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - name: Verify release checksum manifest
+        run: (cd release-artifacts && sha256sum -c SHA256SUMS.txt)
+      - name: Require npm publishing token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN repository secret is required to publish @kasitek/runtime."
+            exit 1
+          fi
+      - name: Check npm registry state
+        id: npm_state
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node scripts/npm-version-state.mjs \
+            --package "@kasitek/runtime" \
+            --version "${VERSION}" \
+            --tarball "release-artifacts/kasitek-runtime-${VERSION}.tgz"
+      - name: Publish verified @kasitek/runtime tarball
+        if: steps.npm_state.outputs.state == 'missing'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm publish "release-artifacts/kasitek-runtime-${VERSION}.tgz" \
+            --provenance --access public --registry https://registry.npmjs.org/
+
+  publish-create:
+    needs: [prepare, publish-npm]
+    if: needs.prepare.outputs.dry_run != 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - name: Verify release checksum manifest
+        run: (cd release-artifacts && sha256sum -c SHA256SUMS.txt)
+      - name: Require npm publishing token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN repository secret is required to publish create-kasitek-runtime."
+            exit 1
+          fi
+      - name: Check npm registry state
+        id: npm_state
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node scripts/npm-version-state.mjs \
+            --package create-kasitek-runtime \
+            --version "${VERSION}" \
+            --tarball "release-artifacts/create-kasitek-runtime-${VERSION}.tgz"
+      - name: Publish verified create-kasitek-runtime tarball
+        if: steps.npm_state.outputs.state == 'missing'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm publish "release-artifacts/create-kasitek-runtime-${VERSION}.tgz" \
+            --provenance --access public --registry https://registry.npmjs.org/
 
   github-release:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, publish-npm, publish-create]
+    if: needs.prepare.outputs.dry_run != 'true'
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Pack release tarball
-        run: |
-          mkdir -p release-artifacts
-          pnpm pack --pack-destination release-artifacts
-          (cd release-artifacts && sha256sum *.tgz > SHA256SUMS.txt)
+          name: release-artifacts
+          path: release-artifacts
+      - name: Verify release checksum manifest
+        run: (cd release-artifacts && sha256sum -c SHA256SUMS.txt)
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          body_path: release-artifacts/RELEASE_NOTES.md
           files: |
-            release-artifacts/*.tgz
+            release-artifacts/kasitek-runtime-${{ needs.prepare.outputs.version }}.tgz
+            release-artifacts/create-kasitek-runtime-${{ needs.prepare.outputs.version }}.tgz
             release-artifacts/SHA256SUMS.txt
-
-  publish-npm:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          registry-url: "https://registry.npmjs.org"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Publish @kasitek/runtime
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "@kasitek/runtime@${VERSION}" version >/dev/null 2>&1; then
-            echo "@kasitek/runtime@${VERSION} is already published on npm; skipping."
-            exit 0
-          fi
-          npm publish --provenance --access public
-
-  publish-create:
-    needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          registry-url: "https://registry.npmjs.org"
-      - name: Publish create-kasitek-runtime
-        working-directory: packages/create-kasitek-runtime
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "create-kasitek-runtime@${VERSION}" version >/dev/null 2>&1; then
-            echo "create-kasitek-runtime@${VERSION} is already published on npm; skipping."
-            exit 0
-          fi
-          npm publish --provenance --access public

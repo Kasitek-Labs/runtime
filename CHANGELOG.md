@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - First-class per-model-call events (`model.started`, `model.completed`, `model.failed`) with served model, usage, cost provenance and retry counts; tool events now include latency and MCP/subagent provenance; `ModelCallObserver` lets provider wrappers report each real upstream attempt. Missing provider usage is marked explicitly as unavailable instead of inferred.
 
 ### Changed
+- Release workflow now validates the release tag, Runtime/scaffolder package names and versions, template dependency and dated changelog entry; resolves manual retries to an explicit existing tag commit; gates on successful CI for that exact commit; packs and verifies both the Runtime and scaffolder tarballs once for npm and GitHub release artifacts; validates registry name/version/integrity; and waits for `publish-npm` before publishing the scaffolder. Release rehearsal, retry and manual Agents vendor-update procedures are documented in `docs/release.md`.
 - Anthropic adapter no longer invents a 1024-token output ceiling; it uses an explicit request limit or the model's advertised output capability, falling back to the Anthropic preset when used directly.
 - Provider length stops are preserved as `run.completed`/`Completed` `finishReason: "max_tokens"` instead of being reported as a normal stop or budget wrap-up.
 - The Responses API streaming adapter also recognises `response.incomplete` as a length finish.
