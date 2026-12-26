@@ -56,6 +56,157 @@ interface WireErrorObject {
   type?: string;
 }
 
+const MAX_ERROR_CODE_LENGTH = 128;
+const MAX_ERROR_MESSAGE_LENGTH = 500;
+const MAX_ERROR_BODY_LENGTH = 2_000;
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
+  /\bghp_[A-Za-z0-9]{20,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi,
+];
+
+const QUOTA_EXHAUSTION_CODES = new Set([
+  "insufficient_quota",
+  "quota_exceeded",
+  "daily_token_quota_exceeded",
+  "daily_request_quota_exceeded",
+  "billing_hard_limit_reached",
+  "insufficient_credits",
+  "insufficient_credit",
+  "credits_exhausted",
+]);
+
+interface ProviderErrorInfo {
+  code?: string;
+  type?: string;
+  message?: string;
+  body: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function boundErrorText(value: string, maxLength: number, secrets: readonly string[] = []): string {
+  let out = value;
+  for (const secret of secrets) {
+    if (secret.length >= 4 && out.includes(secret)) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+  for (const pattern of SECRET_PATTERNS) {
+    pattern.lastIndex = 0;
+    out = out.replace(pattern, "[REDACTED]");
+  }
+  const trimmed = out.trim();
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
+function readErrorString(
+  value: unknown,
+  maxLength: number,
+  secrets: readonly string[],
+): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value !== "string") return undefined;
+  const bounded = boundErrorText(value, maxLength, secrets);
+  return bounded.length > 0 ? bounded : undefined;
+}
+
+function parseProviderErrorBody(bodyText: string, apiKey: string): ProviderErrorInfo {
+  const secrets = apiKey ? [apiKey] : [];
+  const body = boundErrorText(bodyText, MAX_ERROR_BODY_LENGTH, secrets);
+  if (!body) return { body: "" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return { body };
+  }
+  if (!isRecord(parsed)) return { body };
+  const errorObject = isRecord(parsed.error) ? parsed.error : undefined;
+  const code = readErrorString(
+    errorObject?.code ?? parsed.code,
+    MAX_ERROR_CODE_LENGTH,
+    secrets,
+  );
+  const type = readErrorString(
+    errorObject?.type ?? parsed.type,
+    MAX_ERROR_CODE_LENGTH,
+    secrets,
+  );
+  const message =
+    readErrorString(
+      errorObject?.message ?? parsed.message,
+      MAX_ERROR_MESSAGE_LENGTH,
+      secrets,
+    ) ??
+    (typeof parsed.error === "string"
+      ? readErrorString(parsed.error, MAX_ERROR_MESSAGE_LENGTH, secrets)
+      : undefined);
+  return {
+    body,
+    ...(code !== undefined ? { code } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(message !== undefined ? { message } : {}),
+  };
+}
+
+function isQuotaExhaustedError(info: Pick<ProviderErrorInfo, "code" | "type">): boolean {
+  for (const raw of [info.code, info.type]) {
+    if (!raw) continue;
+    const normalized = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (QUOTA_EXHAUSTION_CODES.has(normalized)) return true;
+    if (
+      /(?:quota|credit|billing|plan|subscription|payment)/.test(normalized) &&
+      /(?:exceed|exhaust|insufficient|required|depleted|hard_limit|limit_reached|limit_exceeded|out_of|used_up)/.test(
+        normalized,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function providerErrorDetails(status: number, info: ProviderErrorInfo): Record<string, unknown> {
+  return {
+    status,
+    ...(info.code !== undefined ? { code: info.code } : {}),
+    ...(info.type !== undefined ? { type: info.type } : {}),
+    ...(info.message !== undefined ? { message: info.message } : {}),
+    body: info.body,
+  };
+}
+
+function providerErrorSuffix(info: Pick<ProviderErrorInfo, "code" | "message">): string {
+  if (info.code && info.message) return ` ${info.code}: ${info.message}`;
+  if (info.code) return ` ${info.code}`;
+  if (info.message) return `: ${info.message}`;
+  return "";
+}
+
+function terminalProviderError(status: number, info: ProviderErrorInfo): TerminalRunError {
+  const suffix = providerErrorSuffix(info);
+  const message =
+    suffix.length > 0
+      ? `Model provider returned HTTP ${status}${suffix}`
+      : info.body
+        ? `Model provider returned HTTP ${status}: ${info.body}`
+        : `Model provider returned HTTP ${status}`;
+  return new TerminalRunError(message, providerErrorDetails(status, info));
+}
+
+function retryableProviderError(status: number, info: ProviderErrorInfo): RetryableOperationError {
+  const suffix = providerErrorSuffix(info);
+  const message =
+    suffix.length > 0
+      ? `Model provider returned transient HTTP ${status}${suffix}`
+      : `Model provider returned transient HTTP ${status}`;
+  return new RetryableOperationError(message, providerErrorDetails(status, info));
+}
+
 interface WireCompletionResponse {
   error?: WireErrorObject;
   id?: string;
@@ -93,13 +244,28 @@ interface WireStreamChunk {
   usage?: WireCompletionResponse["usage"];
 }
 
-function throwWireError(err: WireErrorObject): never {
+function throwWireError(err: WireErrorObject, apiKey = ""): never {
+  const secrets = apiKey ? [apiKey] : [];
+  const code = readErrorString(err.code, MAX_ERROR_CODE_LENGTH, secrets);
+  const type = readErrorString(err.type, MAX_ERROR_CODE_LENGTH, secrets);
+  const rawMessage = readErrorString(err.message, MAX_ERROR_MESSAGE_LENGTH, secrets);
+  const message = rawMessage ?? "Model provider returned an error payload";
   const codeNum = typeof err.code === "number" ? err.code : Number(err.code);
-  const msg = err.message ?? "Model provider returned an error payload";
-  if (codeNum === 429 || (Number.isFinite(codeNum) && codeNum >= 500) || err.type === "rate_limit_error") {
-    throw new RetryableOperationError(msg, { code: err.code, type: err.type });
+  const details = {
+    ...(code !== undefined ? { code } : {}),
+    ...(type !== undefined ? { type } : {}),
+    ...(rawMessage !== undefined ? { message: rawMessage } : {}),
+  };
+  if (
+    !isQuotaExhaustedError({ code, type }) &&
+    (codeNum === 429 ||
+      (Number.isFinite(codeNum) && codeNum >= 500) ||
+      type?.toLowerCase() === "rate_limit_error" ||
+      code?.toUpperCase() === "RATE_LIMITED")
+  ) {
+    throw new RetryableOperationError(message, details);
   }
-  throw new TerminalRunError(msg, { code: err.code, type: err.type });
+  throw new TerminalRunError(message, details);
 }
 
 function toWireMessages(systemInstructions: string, messages: readonly Message[]): WireMessage[] {
@@ -293,21 +459,25 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
 
     if (!response.ok) {
       const errText = await response.text().catch(() => "");
-      if (response.status === 429 || response.status >= 500) {
+      const info = parseProviderErrorBody(errText, this.apiKey);
+      if (response.status === 429) {
+        if (isQuotaExhaustedError(info)) {
+          throw terminalProviderError(response.status, info);
+        }
+        throw retryableProviderError(response.status, info);
+      }
+      if (response.status >= 500) {
         throw new RetryableOperationError(
           `Model provider returned transient HTTP ${response.status}`,
-          { status: response.status, body: errText.slice(0, 500) },
+          providerErrorDetails(response.status, info),
         );
       }
-      throw new TerminalRunError(
-        `Model provider returned HTTP ${response.status}: ${errText.slice(0, 500)}`,
-        { status: response.status, body: errText.slice(0, 2_000) },
-      );
+      throw terminalProviderError(response.status, info);
     }
 
     if (!streaming) {
       const data = (await response.json()) as WireCompletionResponse;
-      if (data.error) throwWireError(data.error);
+      if (data.error) throwWireError(data.error, this.apiKey);
       const choice = data.choices?.[0];
       const msg = choice?.message;
       const parsedContent = parseDsmlToolCalls(msg?.content ?? "");
@@ -358,7 +528,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
 
     await consumeSseDataLines(body, (payload) => {
       const chunk = JSON.parse(payload) as WireStreamChunk;
-      if (chunk.error) throwWireError(chunk.error);
+      if (chunk.error) throwWireError(chunk.error, this.apiKey);
       if (typeof chunk.model === "string" && chunk.model) servedModel = chunk.model;
       if (typeof chunk.id === "string" && chunk.id) responseId = chunk.id;
       if (chunk.usage) usage = chunk.usage;
