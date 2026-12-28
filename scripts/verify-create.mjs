@@ -105,6 +105,32 @@ function runGeneratedApp(appDir, runtimeTarball) {
   }
 }
 
+function runCli(cwd, cliArgs) {
+  return execFileSync(process.execPath, [CLI, ...cliArgs], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function runCliFailure(cwd, cliArgs) {
+  try {
+    runCli(cwd, cliArgs);
+  } catch (error) {
+    return String(error.stderr ?? "");
+  }
+  throw new Error(`create-kasitek-runtime ${cliArgs.join(" ") || "(no args)"} should have failed`);
+}
+
+function assertGeneratedName(appDir, expected) {
+  const appPackage = JSON.parse(
+    fs.readFileSync(path.join(appDir, "package.json"), "utf8"),
+  );
+  if (appPackage.name !== expected) {
+    throw new Error(`Expected generated package name ${expected}, got ${appPackage.name}`);
+  }
+}
+
 const args = parseArgs(process.argv.slice(2));
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kasitek-create-"));
 
@@ -113,6 +139,44 @@ try {
   const createSource = JSON.parse(
     fs.readFileSync(path.join(CREATE_PKG_DIR, "package.json"), "utf8"),
   );
+
+  const cliDir = path.join(tmpDir, "cli");
+  fs.mkdirSync(cliDir);
+
+  const help = runCli(cliDir, ["--help"]);
+  if (!help.includes("Usage: npm create kasitek-runtime@latest")) {
+    throw new Error(`create-kasitek-runtime --help printed no usage line:\n${help}`);
+  }
+  const version = runCli(cliDir, ["--version"]).trim();
+  if (version !== createSource.version) {
+    throw new Error(
+      `create-kasitek-runtime --version printed ${version}, expected ${createSource.version}`,
+    );
+  }
+  if (fs.readdirSync(cliDir).length !== 0) {
+    throw new Error("create-kasitek-runtime --help or --version wrote into the working directory");
+  }
+
+  const occupiedDir = path.join(cliDir, "occupied");
+  fs.mkdirSync(occupiedDir);
+  fs.writeFileSync(path.join(occupiedDir, "keep.txt"), "keep\n");
+  const occupiedErr = runCliFailure(cliDir, ["occupied"]);
+  if (!occupiedErr.includes("Target directory is not empty")) {
+    throw new Error(`Non-empty target reported the wrong error:\n${occupiedErr}`);
+  }
+  if (fs.readdirSync(occupiedDir).join() !== "keep.txt") {
+    throw new Error("Non-empty target was modified despite the refusal");
+  }
+
+  const sanitizeDir = path.join(cliDir, "sanitize");
+  fs.mkdirSync(sanitizeDir);
+  runCli(sanitizeDir, ["My Agent!"]);
+  assertGeneratedName(path.join(sanitizeDir, "My Agent!"), "my-agent");
+
+  const defaultDir = path.join(cliDir, "default");
+  fs.mkdirSync(defaultDir);
+  runCli(defaultDir, []);
+  assertGeneratedName(path.join(defaultDir, "my-agent"), "my-agent");
 
   let tgzPath;
   if (args.runtimeTarball) {
