@@ -1,6 +1,6 @@
 import type { ToolApprovalDecision } from "./approvals.js";
-import type { JsonObject, JsonPrimitive, JsonSchema, JsonValue } from "./json.js";
-export type { JsonObject, JsonPrimitive, JsonSchema, JsonValue };
+import type { JsonObject, JsonPrimitive, JsonSchema, JsonSchemaType, JsonValue } from "./json.js";
+export type { JsonObject, JsonPrimitive, JsonSchema, JsonSchemaType, JsonValue };
 
 export interface RunIdentity {
   tenantId?: string;
