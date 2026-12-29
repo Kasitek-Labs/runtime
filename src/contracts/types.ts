@@ -387,6 +387,11 @@ export interface ModelConfig {
   model: string;
   temperature?: number;
   maxOutputTokens?: number;
+  /**
+   * Provider reasoning effort level (`low`, `medium`, `high`, etc.).
+   * Omitted means use the provider/model default; never inject a default.
+   */
+  reasoningEffort?: string;
   contextWindow?: number;
   /**
    * Managed limits for the actual connection in front of this model. When

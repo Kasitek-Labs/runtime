@@ -177,6 +177,9 @@ export class OpenAIResponsesFetchAdapter implements ModelProviderPort {
     }
     if (request.temperature !== undefined) body.temperature = request.temperature;
     if (request.maxOutputTokens !== undefined) body.max_output_tokens = request.maxOutputTokens;
+    if (request.reasoningEffort !== undefined) {
+      body.reasoning = { effort: request.reasoningEffort };
+    }
 
     const reqHeaders: Record<string, string> = {
       "content-type": "application/json",

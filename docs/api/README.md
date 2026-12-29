@@ -73,7 +73,7 @@ const runtime = createAgentRuntime({
 |---|---|---|
 | `id` | `string` | Stable agent id. Required. |
 | `instructions` | `string` | System instructions. Required. |
-| `model` | `ModelConfig` | At minimum `{ model: "gpt-4o-mini" }`; may set `provider`, `temperature`, `maxOutputTokens`, `fallbacks`. |
+| `model` | `ModelConfig` | At minimum `{ model: "gpt-4o-mini" }`; may set `provider`, `temperature`, `maxOutputTokens`, `reasoningEffort`, `fallbacks`. |
 | `tools` | `ToolDefinition[]` | Tools available on every turn. |
 | `toolCatalog` | `ToolDefinition[]` | Tools discoverable/loadable on demand. |
 | `limits` | `RunLimits` | Turn, tool-call, token, cost, duration, and concurrency caps. |
@@ -332,6 +332,8 @@ Consumers can rely on:
 | `createScriptedModelAdapter(turns)` | Deterministic tests and offline examples. |
 
 `listModelProviderPresets()` and `getModelProviderPreset(id)` expose the built-in catalog. A `ModelProviderPort` is any object with `generate(request, options)` (and optional `id`, `capabilities`, `pricing`), so custom providers can be plugged in directly. Adapters that support exact planning may also provide `prepareRequest(request, options)` (side-effect-free serialization of the outbound body) and `capabilitiesFor({ provider, model })` (route limits for the selected provider, used by `MultiProviderModelAdapter`).
+
+`ModelConfig.reasoningEffort` is an optional provider-defined effort level (for example `low`, `medium`, `high`, or a provider-specific level). When set, the runtime copies it to `ModelRequest.reasoningEffort`; adapters map it to their documented wire field: OpenAI Chat Completions `reasoning_effort`, OpenAI Responses `reasoning.effort`, Anthropic Messages `output_config.effort`, and Google Gemini `generationConfig.thinkingConfig.thinkingLevel`. When omitted, no effort field is sent and the provider/model default applies.
 
 ## Execution adapters
 

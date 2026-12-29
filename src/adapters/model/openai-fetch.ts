@@ -424,6 +424,9 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
     if (request.maxOutputTokens !== undefined) {
       body[this.maxTokensField] = request.maxOutputTokens;
     }
+    if (request.reasoningEffort !== undefined) {
+      body.reasoning_effort = request.reasoningEffort;
+    }
     return body;
   }
 

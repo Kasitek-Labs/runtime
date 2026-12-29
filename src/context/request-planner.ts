@@ -91,6 +91,7 @@ export interface PlanModelRequestParams {
   auxiliary?: boolean;
   temperature?: number;
   maxOutputTokens?: number;
+  reasoningEffort?: string;
   toolChoice?: "auto" | "none" | "required";
   responseFormat?: ResponseFormat;
   cachedContent?: string;
@@ -375,6 +376,11 @@ export function planModelRequest(params: PlanModelRequestParams): PlannedModelRe
       ? { maxOutputTokens: params.maxOutputTokens }
       : params.model.maxOutputTokens !== undefined
         ? { maxOutputTokens: params.model.maxOutputTokens }
+        : {}),
+    ...(params.reasoningEffort !== undefined
+      ? { reasoningEffort: params.reasoningEffort }
+      : params.model.reasoningEffort !== undefined
+        ? { reasoningEffort: params.model.reasoningEffort }
         : {}),
     ...(params.responseFormat !== undefined ? { responseFormat: params.responseFormat } : {}),
     ...(params.cachedContent !== undefined
