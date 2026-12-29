@@ -179,6 +179,9 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
     const generationConfig: Record<string, unknown> = {};
     if (request.temperature !== undefined) generationConfig.temperature = request.temperature;
     if (request.maxOutputTokens !== undefined) generationConfig.maxOutputTokens = request.maxOutputTokens;
+    if (request.reasoningEffort !== undefined) {
+      generationConfig.thinkingConfig = { thinkingLevel: request.reasoningEffort };
+    }
     if (request.responseFormat) {
       generationConfig.responseMimeType = "application/json";
       generationConfig.responseSchema = request.responseFormat.schema;

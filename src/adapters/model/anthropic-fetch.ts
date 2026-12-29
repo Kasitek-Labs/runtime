@@ -194,6 +194,9 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
       stream: streaming,
     };
     if (request.temperature !== undefined) body.temperature = request.temperature;
+    if (request.reasoningEffort !== undefined) {
+      body.output_config = { effort: request.reasoningEffort };
+    }
     if (request.toolChoice !== undefined) {
       body.tool_choice =
         request.toolChoice === "none"

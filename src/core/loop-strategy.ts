@@ -586,6 +586,9 @@ async function generateWithRetry(
             ...(currentRequest.maxOutputTokens !== undefined
               ? { maxOutputTokens: currentRequest.maxOutputTokens }
               : {}),
+            ...(currentRequest.reasoningEffort !== undefined
+              ? { reasoningEffort: currentRequest.reasoningEffort }
+              : {}),
             ...(currentRequest.responseFormat !== undefined
               ? { responseFormat: currentRequest.responseFormat }
               : {}),
@@ -899,6 +902,7 @@ function applyPreparedStep(
     toolChoice: "auto" | "none" | "required";
     temperature?: number;
     maxOutputTokens?: number;
+    reasoningEffort?: string;
   },
   prepared: PreparedStep | undefined,
 ): typeof base {
@@ -912,6 +916,9 @@ function applyPreparedStep(
     ...(prepared.temperature !== undefined ? { temperature: prepared.temperature } : {}),
     ...(prepared.maxOutputTokens !== undefined
       ? { maxOutputTokens: prepared.maxOutputTokens }
+      : {}),
+    ...(prepared.reasoningEffort !== undefined
+      ? { reasoningEffort: prepared.reasoningEffort }
       : {}),
   };
 }
@@ -1010,6 +1017,9 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
       ...(agent.model.temperature !== undefined ? { temperature: agent.model.temperature } : {}),
       ...(agent.model.maxOutputTokens !== undefined
         ? { maxOutputTokens: agent.model.maxOutputTokens }
+        : {}),
+      ...(agent.model.reasoningEffort !== undefined
+        ? { reasoningEffort: agent.model.reasoningEffort }
         : {}),
     },
     agent.prepareStep
@@ -1392,6 +1402,9 @@ export async function runLoopIteration(session: RunSession): Promise<RunOutcome 
     toolChoice: session.wrapUpReason ? "none" : step.toolChoice,
     ...(step.temperature !== undefined ? { temperature: step.temperature } : {}),
     ...(step.maxOutputTokens !== undefined ? { maxOutputTokens: step.maxOutputTokens } : {}),
+    ...((step.reasoningEffort ?? step.model.reasoningEffort) !== undefined
+      ? { reasoningEffort: step.reasoningEffort ?? step.model.reasoningEffort }
+      : {}),
     ...(agent.outputSchema && assembled.tools.length === 0
       ? {
           responseFormat: {

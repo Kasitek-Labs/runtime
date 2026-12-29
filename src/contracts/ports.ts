@@ -134,6 +134,7 @@ export interface PreparedStep {
   messages?: readonly Message[];
   temperature?: number;
   maxOutputTokens?: number;
+  reasoningEffort?: string;
 }
 
 export type PrepareStepHook = (
@@ -221,6 +222,8 @@ export interface ModelRequest {
   toolChoice?: "auto" | "none" | "required";
   temperature?: number;
   maxOutputTokens?: number;
+  /** Provider reasoning effort level. Omitted keeps the provider default. */
+  reasoningEffort?: string;
   responseFormat?: ResponseFormat;
   cache?: boolean;
   cachedContent?: string;
