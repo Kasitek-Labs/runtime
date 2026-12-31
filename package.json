@@ -103,7 +103,7 @@
     "cli": "node examples/cli.mjs",
     "bench": "node scripts/bench.mjs",
     "pack:verify": "node scripts/verify-pack.mjs",
-    "verify:examples": "node examples/streaming.mjs && node examples/tools-and-approvals.mjs && node examples/multi-agent.mjs",
+    "verify:examples": "node examples/streaming.mjs && node examples/tools-and-approvals.mjs && node examples/multi-agent.mjs && node examples/mcp-tools.mjs",
     "verify:create": "node scripts/verify-create.mjs",
     "verify": "pnpm check:boundaries && pnpm typecheck && pnpm build && pnpm test && pnpm verify:examples && pnpm verify:create && pnpm pack:verify",
     "bench:context": "node scripts/bench-context.mjs",
