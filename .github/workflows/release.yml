@@ -98,7 +98,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: node scripts/release-dry-run.mjs --tag "${RELEASE_TAG}" --out release-artifacts
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-artifacts
           path: release-artifacts/
