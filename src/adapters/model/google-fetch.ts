@@ -1,3 +1,4 @@
+import { usageCost } from "./usage-cost.js";
 import {
   RetryableOperationError,
   TerminalRunError,
@@ -289,6 +290,7 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
         inputTokens,
         outputTokens,
         totalTokens: usage?.totalTokenCount ?? inputTokens + outputTokens,
+        ...usageCost(usage),
         cachedInputTokens: usage?.cachedContentTokenCount,
         ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(usage === undefined ? { usageReported: false } : {}),
@@ -324,6 +326,7 @@ export class GoogleGeminiFetchAdapter implements ModelProviderPort {
         inputTokens,
         outputTokens,
         totalTokens: data.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens,
+        ...usageCost(data.usageMetadata),
         cachedInputTokens: data.usageMetadata?.cachedContentTokenCount,
         ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(data.usageMetadata === undefined ? { usageReported: false } : {}),

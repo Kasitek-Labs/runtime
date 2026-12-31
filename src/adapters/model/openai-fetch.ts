@@ -1,3 +1,4 @@
+import { usageCost } from "./usage-cost.js";
 import {
   RetryableOperationError,
   TerminalRunError,
@@ -503,6 +504,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
           inputTokens,
           outputTokens,
           totalTokens: data.usage?.total_tokens ?? inputTokens + outputTokens,
+          ...usageCost(data.usage),
           cachedInputTokens: data.usage?.prompt_tokens_details?.cached_tokens,
           ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
           ...(data.usage === undefined ? { usageReported: false } : {}),
@@ -591,6 +593,7 @@ export class OpenAICompatibleFetchAdapter implements ModelProviderPort {
         inputTokens,
         outputTokens,
         totalTokens: usage?.total_tokens ?? inputTokens + outputTokens,
+        ...usageCost(usage),
         cachedInputTokens: usage?.prompt_tokens_details?.cached_tokens,
         ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(usage === undefined ? { usageReported: false } : {}),

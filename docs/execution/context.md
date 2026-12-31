@@ -108,4 +108,4 @@ validation always use the canonical schema; only safe annotations (`title`,
 
 ## Telemetry
 
-Each turn emits `context.usage` with the model window, usable tokens, estimated input, usage ratio, and trigger, plus `context.budget` for the planned request. Compaction, retrieval, and truncation emit their own events. Token usage and cost are recorded per turn; cost requires known model pricing.
+Each turn emits `context.usage` with the model window, usable tokens, estimated input, usage ratio, and trigger, plus `context.budget` for the planned request. Compaction, retrieval, and truncation emit their own events. Token usage and cost are recorded per turn; Provider-reported cost is preserved when present. Otherwise cost is estimated from configured model pricing, and remains unavailable when neither is provided.
