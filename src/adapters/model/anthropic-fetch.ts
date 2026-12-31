@@ -1,3 +1,4 @@
+import { usageCost } from "./usage-cost.js";
 import {
   RetryableOperationError,
   TerminalRunError,
@@ -280,6 +281,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
           inputTokens,
           outputTokens,
           totalTokens: inputTokens + outputTokens,
+          ...usageCost(data.usage),
           cachedInputTokens: data.usage?.cache_read_input_tokens,
           ...(data.usage === undefined ? { usageReported: false } : {}),
         },
@@ -300,6 +302,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
     let servedModel: string | undefined;
     let responseId: string | undefined;
     let sawUsage = false;
+    let reportedCost: { costUsd?: number } = {};
     const toolAcc = new Map<number, { id: string; name: string; argsJson: string }>();
 
     await consumeSseDataLines(bodyOrCheck(response.body), (payload) => {
@@ -313,6 +316,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
       }
       if (ev.type === "message_start" && ev.message?.usage) {
         sawUsage = true;
+        reportedCost = { ...reportedCost, ...usageCost(ev.message.usage) };
         inputTokens = ev.message.usage.input_tokens ?? inputTokens;
         outputTokens = ev.message.usage.output_tokens ?? outputTokens;
         cachedInputTokens = ev.message.usage.cache_read_input_tokens ?? cachedInputTokens;
@@ -344,6 +348,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
           });
         }
       } else if (ev.type === "message_delta") {
+        reportedCost = { ...reportedCost, ...usageCost(ev.usage) };
         if (ev.delta?.stop_reason !== undefined) stopReason = ev.delta.stop_reason;
         if (ev.usage?.output_tokens !== undefined) {
           sawUsage = true;
@@ -369,6 +374,7 @@ export class AnthropicFetchAdapter implements ModelProviderPort {
         outputTokens,
         totalTokens: inputTokens + outputTokens,
         cachedInputTokens,
+        ...reportedCost,
         ...(sawUsage ? {} : { usageReported: false }),
       },
       ...(servedModel ? { servedModel } : {}),

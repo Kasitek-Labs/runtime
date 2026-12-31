@@ -370,3 +370,14 @@ The package follows semantic versioning. While the major version is `0`, minor r
 ```json
 { "dependencies": { "@kasitek/runtime": "0.1.0" } }
 ```
+
+### Reported model cost
+
+HTTP model adapters preserve finite, non-negative USD amounts from usage fields
+`costUsd`, `cost_usd`, or `cost` on OpenAI-compatible gateways. This applies to
+streaming and non-streaming Chat Completions, Responses, Anthropic-compatible
+and Gemini-compatible responses. Missing or invalid costs remain absent.
+Breakdown fields such as `cost_details` are not added to the reported total.
+Native provider APIs that supply only token counts require configured model
+pricing for an estimate. Lifecycle events distinguish `provider`, `estimated`
+and `unavailable` cost sources.
